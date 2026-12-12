@@ -1,0 +1,43 @@
+# ---- Unity 生成，不能传 ----
+.vs
+Library
+Temp
+obj
+Logs
+ModAssetBundles
+UserSettings/
+Assets/_ModAssets_/*
+Assets/_ModAssets_.meta
+*.sln
+*.csproj
+Assets/ModTools/*
+
+# ---- 本地杂物 / 临时产物 ----
+_scratch/
+_build/
+_mpc_analysis/
+
+# ---- 构建输出 ----
+Build/
+Builds/
+*.sr2-mod
+*.pdb
+*.mdb
+
+# ---- 编辑器噪音 ----
+.vsconfig
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.opendb
+*.VC.db
+sysinfo.txt
+.vscode/
+.idea/
+.consulo/
+
+# ---- 系统文件 ----
+.DS_Store
+Thumbs.db

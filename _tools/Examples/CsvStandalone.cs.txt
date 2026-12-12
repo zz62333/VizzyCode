@@ -1,0 +1,148 @@
+// 不重建 VizzyCode mod 也能用的 CSV 记录器（适用于当前已安装的旧版 mod）。
+// 用法：把整个 CsvFile 类贴进任意一个「我的 C# 表达式」定义，然后在同一飞行程序的
+// 表达式里调用 CsvFile.Write(...)。System.IO / System.Globalization / System.Text
+// 都由游戏的 Mono 运行时直接提供，不需要在 mod 里加任何东西。
+// 文件位置：<Application.persistentDataPath>/VizzyCode/<name>.csv
+//   Windows: %USERPROFILE%\AppData\LocalLow\Jundroo\SimpleRockets 2\VizzyCode\
+// 注意：RocketSim.Sim 在这个游戏的程序集里不存在，using 它会报 CS0246，不要加。
+using System;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using UnityEngine;
+
+public static class CsvFile
+{
+    private static readonly object Sync = new object();
+    private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false);
+    private static readonly char[] Special = { ',', '"', '\r', '\n' };
+
+    public static string PathOf(string name)
+    {
+        string root = null;
+        try
+        {
+            root = Application.persistentDataPath;
+        }
+        catch (Exception)
+        {
+            // 游戏外测试时没有 Unity 运行时，退回当前目录。
+        }
+
+        if (string.IsNullOrEmpty(root))
+        {
+            root = Directory.GetCurrentDirectory();
+        }
+
+        string folder = Path.Combine(root, "VizzyCode");
+        Directory.CreateDirectory(folder);
+        if (Path.GetExtension(name).Length == 0)
+        {
+            name += ".csv";
+        }
+
+        return Path.Combine(folder, name);
+    }
+
+    public static void Write(string name, string header, params object[] values)
+    {
+        string path = PathOf(name);
+        lock (Sync)
+        {
+            bool fresh = !File.Exists(path) || new FileInfo(path).Length == 0L;
+            StringBuilder row = new StringBuilder();
+            for (int i = 0; i < values.Length; i++)
+            {
+                if (i > 0)
+                {
+                    row.Append(',');
+                }
+
+                row.Append(Format(values[i]));
+            }
+
+            using (FileStream stream = new FileStream(
+                path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
+            {
+                using (StreamWriter writer = new StreamWriter(stream, Utf8))
+                {
+                    if (fresh && !string.IsNullOrEmpty(header))
+                    {
+                        writer.WriteLine(header);
+                    }
+
+                    writer.WriteLine(row.ToString());
+                }
+            }
+        }
+    }
+
+    public static void Clear(string name)
+    {
+        string path = PathOf(name);
+        lock (Sync)
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    private static string Format(object value)
+    {
+        if (value == null)
+        {
+            return string.Empty;
+        }
+
+        string text = value as string;
+        if (text != null)
+        {
+            return Quote(text);
+        }
+
+        if (value is bool)
+        {
+            return (bool)value ? "True" : "False";
+        }
+
+        if (value is double)
+        {
+            return ((double)value).ToString("R", CultureInfo.InvariantCulture);
+        }
+
+        if (value is float)
+        {
+            return ((float)value).ToString("R", CultureInfo.InvariantCulture);
+        }
+
+        IFormattable formattable = value as IFormattable;
+        if (formattable != null)
+        {
+            return formattable.ToString(null, CultureInfo.InvariantCulture);
+        }
+
+        return Quote(value.ToString());
+    }
+
+    private static string Quote(string value)
+    {
+        if (value.IndexOfAny(Special) < 0)
+        {
+            return value;
+        }
+
+        return "\"" + value.Replace("\"", "\"\"") + "\"";
+    }
+}
+
+// ---- 在你的回收表达式里这样调用 ----
+// if (Vz.Once(ctx, "csv-start"))
+// {
+//     CsvFile.Clear("recovery");
+//     Vz.LogFlight(ctx, "CSV: " + CsvFile.PathOf("recovery"));
+// }
+//
+// CsvFile.Write("recovery", "t,agl,vv,mass,throttle",
+//     time, agl, vv, mass, ctx.Craft.Inputs.Throttle);
