@@ -123,6 +123,7 @@ namespace Assets.Scripts.Vizzy
         private Scrollbar _quickOpenScrollbar;
         private TextMeshProUGUI _quickOpenTitle;
         private TextMeshProUGUI _quickOpenHint;
+        private TextMeshProUGUI _templatePreview;
         private Image _problemBadge;
         private Image _compileStatusIcon;
 
@@ -218,6 +219,8 @@ namespace Assets.Scripts.Vizzy
         {
             public string Title;
             public string Detail;
+            // Rebuilt from the selected template each time the picker opens.
+            [NonSerialized] public string Preview;
             public Action Action;
             public bool IsCommand;
         }
@@ -1509,24 +1512,34 @@ namespace Assets.Scripts.Vizzy
 
         private string MakeUniqueBlockNameLocal(string requested)
         {
-            string baseName = string.IsNullOrWhiteSpace(requested) ? L.T("我的 C# 表达式", "My C# Expression") : requested.Trim();
-            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            List<VZCodeCSharpExpression> definitions = GetDefinitionList();
-            for (int i = 0; i < definitions.Count; i++)
+            string baseName = VizzyBlockCreateUi.Sanitize(requested);
+            if (baseName.Length == 0)
             {
-                string name = GetEffectiveName(definitions[i]);
-                if (!string.IsNullOrEmpty(name))
+                baseName = L.T("我的 C# 表达式", "My C# Expression");
+            }
+
+            // Editor actions generate names without a prompt. Reserve saved names and unsaved edits.
+            var used = new HashSet<string>(StringComparer.CurrentCultureIgnoreCase);
+            if (_program != null)
+            {
+                foreach (CustomExpression expression in _program.CustomExpressions)
                 {
-                    used.Add(name);
+                    used.Add(expression.Name);
                 }
+            }
+
+            foreach (VZCodeCSharpExpression definition in GetDefinitionList())
+            {
+                used.Add(VizzyBlockCreateUi.Sanitize(GetEffectiveName(definition)));
             }
 
             string candidate = baseName;
             int suffix = 2;
             while (used.Contains(candidate))
             {
-                candidate = baseName + " " + suffix;
-                suffix++;
+                string ending = " " + suffix++;
+                int length = Math.Min(baseName.Length, VizzyBlockCreateUi.MaxNameLength - ending.Length);
+                candidate = baseName.Substring(0, length).TrimEnd() + ending;
             }
 
             return candidate;
@@ -3377,6 +3390,14 @@ namespace Assets.Scripts.Vizzy
                 hover.Target = rowBackground;
                 hover.NormalColor = Transparent;
                 hover.HoverColor = VsCodeTheme.HoverBackground;
+                hover.HoverChanged = entered =>
+                {
+                    if (!entered || _quickOpenMode != QuickOpenMode.Templates) return;
+                    int index = _quickOpenOffset + rowIndex;
+                    if (index == _quickOpenIndex || index >= _quickOpenFiltered.Count) return;
+                    _quickOpenIndex = index;
+                    RefreshQuickOpenRows();
+                };
 
                 TextMeshProUGUI title = UiFactory.CreateText(
                     row,
@@ -3416,6 +3437,17 @@ namespace Assets.Scripts.Vizzy
 
             float rowsBottom = rowTop + QuickOpenVisibleRows * rowHeight;
             _quickOpenPanel.sizeDelta = new Vector2(780f, rowsBottom + 34f);
+            _templatePreview = UiFactory.CreateText(
+                _quickOpenPanel, "Template Preview", string.Empty, VsCodeTheme.UiFont,
+                PanelSmallFont(), VsCodeTheme.TextPrimary, TextAlignmentOptions.Left, false);
+            _templatePreview.richText = false;
+            _templatePreview.enableWordWrapping = true;
+            _templatePreview.enableAutoSizing = true;
+            _templatePreview.fontSizeMax = Mathf.Max(14f, PanelSmallFont());
+            _templatePreview.fontSizeMin = 11f;
+            _templatePreview.paragraphSpacing = 20f;
+            _templatePreview.overflowMode = TextOverflowModes.Ellipsis;
+            _templatePreview.gameObject.SetActive(false);
             _quickOpenScrollbar = CreateListScrollbar(
                 _quickOpenPanel, rowTop, 34f, Scrollbar.Direction.TopToBottom, SearchScrollbarWidth);
             _quickOpenScrollbar.onValueChanged.AddListener(value =>
@@ -3920,7 +3952,7 @@ namespace Assets.Scripts.Vizzy
             if (placeholder != null)
             {
                 placeholder.text = mode == QuickOpenMode.Templates
-                    ? L.T("输入模板名称…", "Type a template name…")
+                    ? L.T("搜索模板名称或用途…", "Search templates by name or purpose…")
                     : (mode == QuickOpenMode.Commands
                         ? L.T("输入命令…", "Type a command…")
                         : L.T("输入类名、方法或命令…", "Type a class, method or command…"));
@@ -4009,6 +4041,7 @@ namespace Assets.Scripts.Vizzy
                     {
                         Title = template.Title,
                         Detail = template.Description,
+                        Preview = template.Usage + "\n" + template.Result,
                         Action = () => CreateClassFromTemplate(template)
                     });
                 }
@@ -4148,7 +4181,8 @@ namespace Assets.Scripts.Vizzy
                         prefix.Add(item);
                     }
                     else if (title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                             detail.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                             detail.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             (item.Preview != null && item.Preview.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
                     {
                         contains.Add(item);
                     }
@@ -4240,6 +4274,20 @@ namespace Assets.Scripts.Vizzy
 
                 row.Title.color = selected ? VsCodeTheme.TextBright : VsCodeTheme.TextPrimary;
                 row.Detail.color = selected ? VsCodeTheme.TextPrimary : VsCodeTheme.TextMuted;
+            }
+
+            // Use the free rows below the template list without covering other quick-open results.
+            if (_templatePreview != null)
+            {
+                bool show = _quickOpenMode == QuickOpenMode.Templates && count > 0 &&
+                    count <= _quickOpenRows.Count - 4;
+                _templatePreview.gameObject.SetActive(show);
+                if (show)
+                {
+                    float top = -_quickOpenRows[count].Root.anchoredPosition.y + 8f;
+                    SetTopLeft(_templatePreview.rectTransform, 18f, top, 744f, 112f);
+                    _templatePreview.text = _quickOpenFiltered[_quickOpenIndex].Preview;
+                }
             }
 
             if (_quickOpenHint != null)

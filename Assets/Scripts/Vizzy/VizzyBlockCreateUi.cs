@@ -245,15 +245,20 @@ namespace Assets.Scripts.Vizzy
                 dialog.OkayButtonText = L.T("创建", "Create");
                 dialog.CancelButtonText = L.T("取消", "Cancel");
                 dialog.MaxLength = 64;
+                dialog.InvalidCharacters.AddRange(VizzyBlockCreateUi.InvalidNameCharacters);
                 dialog.OkayClicked += delegate(ModApi.Ui.InputDialogScript d)
                 {
-                    string name = string.IsNullOrWhiteSpace(d.InputText)
-                        ? VizzyBlockRegistration.CSharpExpressionDefaultName
-                        : d.InputText.Trim();
-                    string className = VizzyBlockCreateUi.MakeUniqueClassName(vizzyUI, name);
-                    string code = CustomExpressionDialog.BuildDefaultCode(className, "Evaluate");
-                    VizzyBlockCreateUi.CreateDefinition(vizzyUI, name, className, "Evaluate", code);
-                    d.Close();
+                    VZCodeCSharpExpression created = VizzyBlockCreateUi.CreateDefinition(
+                        vizzyUI, d.InputText, out bool nameExists);
+                    if (nameExists)
+                    {
+                        Game.Instance.UserInterface.CreateMessageDialog().MessageText =
+                            Locale.GetString("Vizzy.UI.CreateCustomExpression.NameExists");
+                    }
+                    else if (created != null)
+                    {
+                        d.Close();
+                    }
                 };
             }
             catch (Exception ex)
@@ -323,17 +328,8 @@ namespace Assets.Scripts.Vizzy
                 },
                 delegate(string name, string className, string methodName, string code)
                 {
-                    if (vizzyUI == null)
-                    {
-                        return null;
-                    }
-
                     return VizzyBlockCreateUi.CreateDefinition(
-                        vizzyUI,
-                        name,
-                        className,
-                        methodName,
-                        code);
+                        vizzyUI, name, out _, className, methodName, code);
                 },
                 delegate(VZCodeCSharpExpression target)
                 {
@@ -347,21 +343,45 @@ namespace Assets.Scripts.Vizzy
     /// </summary>
     internal static class VizzyBlockCreateUi
     {
+        internal const string InvalidNameCharacters = "()[]{}|";
+        internal const int MaxNameLength = 40;
         private static int _spawnIndex;
 
         public static VZCodeCSharpExpression CreateDefinition(
             VizzyUIScript vizzyUI,
             string requestedName,
-            string className,
-            string methodName,
-            string code)
+            out bool nameExists,
+            string className = null,
+            string methodName = "Evaluate",
+            string code = null)
         {
-            if (vizzyUI == null)
+            nameExists = false;
+            if (vizzyUI == null || vizzyUI.FlightProgram == null)
             {
                 return null;
             }
 
-            string name = MakeUnique(vizzyUI, Sanitize(requestedName), null);
+            string input = requestedName?.Trim();
+            string name = Sanitize(input);
+            if (string.IsNullOrEmpty(name))
+            {
+                return null;
+            }
+
+            // Older blocks can have names that would be shortened or filtered today.
+            var comparer = StringComparer.CurrentCultureIgnoreCase;
+            nameExists = vizzyUI.FlightProgram.CustomExpressions.Any(expression =>
+                comparer.Equals(expression.Name, name) || (input != name && comparer.Equals(expression.Name, input)));
+            if (nameExists)
+            {
+                return null;
+            }
+
+            if (className == null)
+            {
+                className = MakeUniqueClassName(vizzyUI, input);
+                code = CustomExpressionDialog.BuildDefaultCode(className, methodName);
+            }
 
             VZCodeCSharpExpression definition = new VZCodeCSharpExpression
             {
@@ -640,11 +660,10 @@ namespace Assets.Scripts.Vizzy
                 return string.Empty;
             }
 
-            char[] invalid = "()[]{}|".ToCharArray();
-            string cleaned = new string(name.Where(c => Array.IndexOf(invalid, c) < 0).ToArray()).Trim();
-            if (cleaned.Length > 40)
+            string cleaned = new string(name.Where(c => InvalidNameCharacters.IndexOf(c) < 0).ToArray()).Trim();
+            if (cleaned.Length > MaxNameLength)
             {
-                cleaned = cleaned.Substring(0, 40);
+                cleaned = cleaned.Substring(0, MaxNameLength).TrimEnd();
             }
 
             return cleaned;

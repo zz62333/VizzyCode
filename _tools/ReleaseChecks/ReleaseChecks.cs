@@ -6,6 +6,7 @@ namespace Assets.Scripts.Vizzy
     using System.Linq;
     using System.Xml.Linq;
     using Assets.Scripts.Vizzy.CodeUi;
+    using Assets.Scripts.Vizzy.UI;
     using HarmonyLib;
     using ModApi.Craft.Program;
     using ModApi.Craft.Program.Expressions;
@@ -33,8 +34,10 @@ namespace Assets.Scripts.Vizzy
                 VizzyBlockRegistration.Register();
                 CheckLegacy("VizzyCodeCSharpExpression", "VizzyCodeCSharpCall", "VizzyCodeLegacyBlock");
                 CheckLegacy("CustomCSharpExpression", "CallCSharpExpressionInstruction", "CustomVizzyInstruction");
+                CheckDuplicateBlockNames();
                 CheckDrafts();
                 CheckFormatting();
+                CheckTemplates();
                 RuntimeChecks.Run(Check);
                 CheckCompiler();
             }
@@ -81,6 +84,34 @@ namespace Assets.Scripts.Vizzy
             Check(((VZCodeCSharpExpression)again.CustomExpressions.Single()).Code == code &&
                 ((CallCustomExpression)again.RootInstructions[0].Expressions[0]).Call == expr.Name,
                 definition + " reload after saving");
+        }
+
+        private static void CheckDuplicateBlockNames()
+        {
+            var program = new FlightProgram();
+            var original = new VZCodeCSharpExpression { Name = "Launch", Code = "class Launch {}" };
+            program.AddCustomExpression(original);
+            program.AddCustomExpression(new CustomExpression { Name = "原版表达式" });
+            string limit = new string('A', VizzyBlockCreateUi.MaxNameLength);
+            program.AddCustomExpression(new CustomExpression { Name = limit });
+
+            var root = new GameObject("Block creation checks");
+            root.SetActive(false);
+            try
+            {
+                var ui = root.AddComponent<VizzyUIScript>();
+                AccessTools.PropertySetter(typeof(VizzyUIScript), "FlightProgram").Invoke(ui, new object[] { program });
+                foreach (string input in new[] { "Launch", " launch ", "La[]unch", "原版表达式", limit + "B" })
+                {
+                    var result = VizzyBlockCreateUi.CreateDefinition(ui, input, out bool duplicate);
+                    Check(result == null && duplicate, "reject duplicate block " + input);
+                }
+                Check(VizzyBlockCreateUi.CreateDefinition(ui, "  ", out bool exists) == null && !exists,
+                    "ignore blank block name");
+                Check(program.CustomExpressions.Count == 3 && original.Name == "Launch" && original.Code == "class Launch {}",
+                    "rejected creations leave definitions intact");
+            }
+            finally { UnityEngine.Object.DestroyImmediate(root); }
         }
 
         private static void CheckDrafts()
@@ -135,6 +166,40 @@ namespace Assets.Scripts.Vizzy
             }
             string incomplete = "@\"start  \r\n  \r\n \t ";
             Check(CodeFormatter.Format("string s = " + incomplete).EndsWith(incomplete), "unfinished literal preserves whitespace");
+        }
+
+        private static void CheckTemplates()
+        {
+            bool previous = L.English;
+            try
+            {
+                foreach (bool english in new[] { false, true })
+                {
+                    L.English = english;
+                    var templates = CodeTemplates.All;
+                    var sources = templates.Select(t => new Source(
+                        CodeTemplates.Render(t, t.SuggestedClassName + "2", "Run"),
+                        t.SuggestedClassName + "2", "Run")).ToArray();
+                    Check(sources.Length == 8, "eight built-in templates");
+                    foreach (var source in sources)
+                    {
+                        string error = Compiler.CheckSources(null, source);
+                        Check(error == null && CodeDiagnostics.Check(source.Code).Count == 0,
+                            "standalone " + source.ClassName + " " + error);
+                    }
+                    string combined = Compiler.CheckSources(sources, sources[0]);
+                    Check(combined == null, "combined templates " + combined);
+                    Compiler.SetProgramSources(sources);
+                    var demo = sources.Single(s => s.ClassName == "MathNetDemo2");
+                    object speed = Compiler.InvokeRaw(demo.Code, demo.ClassName, demo.MethodName, null);
+                    Check(Math.Abs((double)speed - 1.8) < 1e-8, "MathNet fitted climb speed");
+                }
+            }
+            finally
+            {
+                Compiler.SetProgramSources(null);
+                L.English = previous;
+            }
         }
 
         private static int Assemblies => AppDomain.CurrentDomain.GetAssemblies().Length;
