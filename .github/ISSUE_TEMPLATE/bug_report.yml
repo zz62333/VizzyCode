@@ -1,0 +1,34 @@
+name: 错误报告 / Bug report
+description: 报告安装、编译、编辑器或飞行中的问题。Report a problem with VZCode.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请先移除用户名、本地路径和私人信息。只贴与问题相关的报错和代码。
+        Remove usernames, local paths and private data. Share only relevant logs and code.
+  - type: input
+    id: environment
+    attributes:
+      label: 游戏版本、VZCode 版本与系统 / Game, mod and OS versions
+      placeholder: "Juno 1.4.203.0, VZCode 1.0, Windows 11 x64"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤 / Steps to reproduce
+      description: 请说明使用了哪些积木，是否开启了其他模组。Include the blocks used and any other enabled mods.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期与实际结果 / Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: errors
+    attributes:
+      label: 报错信息 / Error details
+      description: 编译错误见「问题」面板，飞行异常见「运行错误」。Check Problems for compile errors or Runtime for flight errors.
+      render: text

@@ -16,6 +16,9 @@ Assets/ModTools/*
 _scratch/
 _build/
 _mpc_analysis/
+.venv/
+__pycache__/
+*.pyc
 
 # ---- 构建输出 ----
 Build/

@@ -63,16 +63,24 @@ def verify_mod(raw):
     print("Verified packaged warnings and assemblies for game", mod.get("buildGameVersion"))
 
 
+def player_document(path):
+    # The ZIP flattens Release/ and puts library notices under ThirdParty/.
+    data = path.read_bytes()
+    return (data.replace(b"](../ThirdParty/", b"](ThirdParty/")
+            .replace(b"](../Assets/Plugins/", b"]("))
+
+
 def release_files(mod_path):
     mod = mod_path.read_bytes()
     verify_mod(mod)
-    post = (ROOT / "Release" / "发布帖.md").read_bytes()
+    post = player_document(ROOT / "Release" / "发布帖.md")
     require("没有沙箱" in post.decode(), "Missing C# warning in release post")
-    english = (ROOT / "Release" / "README.en.md").read_bytes()
+    english = player_document(ROOT / "Release" / "README.en.md")
     require(b"no sandbox" in english, "Missing English C# warning")
     files = {"VZCode.sr2-mod": mod, "发布帖.md": post, "README.en.md": english,
              "找回草稿.html": (ROOT / "Release" / "找回草稿.html").read_bytes()}
-    for relative in ("README.md", "Harmony/LICENSE.txt", "Mono.CSharp/COPYING",
+    files["ThirdParty/README.md"] = player_document(THIRD / "README.md")
+    for relative in ("Harmony/LICENSE.txt", "Mono.CSharp/COPYING",
                      "Mono.CSharp/LICENSE.txt", "Mono.CSharp/AUTHORS"):
         files["ThirdParty/" + relative] = (THIRD / relative).read_bytes()
     for library in ("ALGLIB", "MathNet.Numerics"):

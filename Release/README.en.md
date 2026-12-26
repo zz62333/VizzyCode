@@ -21,3 +21,7 @@ Open **My C# Expressions** in Vizzy, create an expression and click its definiti
 The flight card shows the class, source line and exception. Click its header to collapse it or **×** to dismiss it. Open **Runtime** in the editor status bar for the last 50 distinct errors in this game session. Repeated failures share a counter. Click an entry to jump to the matching source. If a line is unavailable or the source has changed, check the program log and the exception message. **Clear** removes the history.
 
 For compilation errors, press **Ctrl+Shift+M** to toggle **Problems**. Press **F1** in the code area for shortcuts.
+
+When waiting for a flight condition in a loop, use `await 0;` in the default async method to let the game advance. A `continue` that repeatedly skips the wait can freeze the game. Add a timeout if the target may never be reached.
+
+See [third-party notices and ALGLIB sources](../ThirdParty/README.md).
