@@ -24,4 +24,8 @@ For compilation errors, press **Ctrl+Shift+M** to toggle **Problems**. Press **F
 
 When waiting for a flight condition in a loop, use `await 0;` in the default async method to let the game advance. A `continue` that repeatedly skips the wait can freeze the game. Add a timeout if the target may never be reached.
 
-See [third-party notices and ALGLIB sources](../ThirdParty/README.md).
+## Source and license
+
+VZCode © 2026 zz6. You may redistribute and modify VZCode under the [GNU GPL version 3 or any later version](../LICENSE) of your choice (`GPL-3.0-or-later`). VZCode comes without any warranty.
+
+[VZCode source and build instructions](https://github.com/zz62333/VizzyCode) · [Third-party notices and ALGLIB sources](../ThirdParty/README.md)

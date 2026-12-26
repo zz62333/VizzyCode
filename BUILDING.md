@@ -27,7 +27,9 @@ python -m venv .venv
 .\.venv\Scripts\python.exe .\_tools\PackageRelease.py
 ```
 
-[打包脚本](_tools/PackageRelease.py)核对清单、内置程序集、脚本权限提醒、ALGLIB 源码压缩包及其 DLL，并生成 `SHA256SUMS.txt`。压缩包内含玩家说明和第三方文件，VZCode 工程源码另存于本仓库。发布时请记录对应的 Git 提交和成品校验值。
+[打包脚本](_tools/PackageRelease.py)核对清单、内置程序集、脚本权限提醒、许可声明、ALGLIB 源码压缩包及其 DLL，并生成 `SHA256SUMS.txt`。压缩包内含 [VZCode 许可证](LICENSE)、玩家说明和第三方文件，VZCode 工程源码另存于本仓库。
+
+发布时，在 MOD 下载链接旁提供实际构建所用的公开源码提交或标签链接，保留构建说明和许可文件。核对该版本的源码可匿名下载，并记录 MOD 校验值。单独上传 `.sr2-mod` 时，请同时提供[许可证](LICENSE)和[第三方文件](ThirdParty/README.md)入口。
 
 ## English
 
@@ -37,4 +39,6 @@ python -m venv .venv
 4. The editor hook targets **Windows x64**. Check the Console for `[AutoBuildVZCode] result=True` and `exists=True`. Confirm the timestamp on `_build/VZCode.sr2-mod`. To retry after fixing an import or compilation failure, close Unity, remove only `Temp/autobuild_vzcode.flag` if present and reopen the project. You can also use the game's Mod Builder window.
 5. Follow the [first flight example](README.md#english) on a backed-up save. Save, reopen and fly the craft. Test migration on copies of older craft.
 
-For an optional player ZIP, run the Python 3 commands above from the repository root. Pass `--mod` to select a different input. The packager verifies the manifest, assemblies, warnings and ALGLIB archive, then writes checksums and replaces `_build/VZCode-release.zip`. Keep the matching source commit alongside the build checksum. The project source lives in this repository.
+For an optional player ZIP, run the Python 3 commands above from the repository root. Pass `--mod` to select a different input. The packager checks the manifest, assemblies, warnings, license notices and ALGLIB archive, then includes [LICENSE](LICENSE), writes checksums and replaces `_build/VZCode-release.zip`.
+
+Next to the mod download, link the exact public source commit or tag used for the build, including build instructions and notices. Check anonymous access and record the mod checksum. For a standalone `.sr2-mod` download, also link the [license](LICENSE) and [third-party files](ThirdParty/README.md).

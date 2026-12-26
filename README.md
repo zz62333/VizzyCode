@@ -62,6 +62,14 @@ return height;
 | 构建与打包 / Build and packaging | [Unity](Assets/Editor/AutoBuildVZCode.cs) · [Python](_tools/PackageRelease.py) |
 | 第三方许可与 ALGLIB 源码 / Third-party notices and ALGLIB sources | [ThirdParty](ThirdParty/README.md) |
 
-本仓库尚未为 VZCode 自研代码指定开源许可证。各第三方组件的源码与许可见上表。
+### GNU GPL v3 或更高版本 / GNU GPL v3 or later
 
-No open-source license has been specified for the original VZCode code. See the third-party notices above for each dependency's source and license information.
+Copyright © 2026 zz6 · `SPDX-License-Identifier: GPL-3.0-or-later`
+
+VZCode 是自由软件。你可以遵照自由软件基金会发布的 [GNU 通用公共许可证](LICENSE)第 3 版或你选择的任何更高版本，重新分发或修改本程序。VZCode 不提供任何担保，包括对适销性或特定用途适用性的默示担保。
+
+本声明涵盖 VZCode 模组、VZCodeApi、构建工具和测试中的原创代码。[第三方组件](ThirdParty/README.md)保留各自的许可和版权声明。游戏、Unity 和官方 ModTools 的许可不变。
+
+VZCode is free software. You may redistribute it and modify it under the [GNU General Public License](LICENSE) as published by the Free Software Foundation, either version 3 or, at your option, any later version. VZCode comes without any warranty, including the implied warranties of merchantability or fitness for a particular purpose.
+
+This grant covers the original code of the VZCode mod, VZCodeApi, build tools and tests. [Third-party components](ThirdParty/README.md) retain their respective licenses and notices. The licenses for the game, Unity and the official ModTools remain unchanged.
