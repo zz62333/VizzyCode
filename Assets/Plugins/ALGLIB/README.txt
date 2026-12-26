@@ -1,6 +1,6 @@
 ALGLIB 4.08 (Free Edition) - alglib408gpl_net2.dll
 
-跨平台数值分析库，VizzyCode 的 C# 表达式用它求解凸优化问题
+跨平台数值分析库，VZCode 的 C# 表达式用它求解凸优化问题
 （minqp：凸二次规划；minlbfgs：无约束/对偶问题的 L-BFGS）。
 
 程序集名称: alglib408gpl_net2

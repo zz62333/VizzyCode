@@ -54,6 +54,30 @@ namespace Assets.Scripts.Vizzy.CodeUi
         };
 
         /// <summary>
+        /// Keywords offered by the editor's Tab completion. The syntax sets above include
+        /// a few C# 9 and LINQ-only contextual words; those are left out so the list stays
+        /// short and only contains keywords the bundled expression compiler accepts.
+        /// </summary>
+        public static readonly string[] CompletionKeywords = BuildCompletionKeywords();
+
+        private static string[] BuildCompletionKeywords()
+        {
+            HashSet<string> excluded = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "record", "init", "required", "with", "when",
+                "from", "select", "let", "orderby", "ascending", "descending",
+                "group", "by", "into", "join", "on", "equals"
+            };
+            HashSet<string> all = new HashSet<string>(Keywords, StringComparer.Ordinal);
+            all.UnionWith(ControlKeywords);
+            all.ExceptWith(excluded);
+
+            List<string> list = new List<string>(all);
+            list.Sort(StringComparer.Ordinal);
+            return list.ToArray();
+        }
+
+        /// <summary>
         /// Highlights the code and splits it into one rich-text string per line, closing
         /// and reopening color tags at line breaks. The editor only renders the visible
         /// lines, so it needs line-sized strings instead of one mesh for the whole file.

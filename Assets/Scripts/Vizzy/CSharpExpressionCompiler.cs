@@ -18,7 +18,7 @@ namespace Assets.Scripts.Vizzy
     /// resulting type, and invokes its entry method. The source is compiled exactly as
     /// entered: no usings, namespaces, classes or methods are added by the compiler.
     /// </summary>
-    public static class CSharpExpressionCompiler
+    public static partial class CSharpExpressionCompiler
     {
         /// <summary>
         /// Helper source appended to every compilation. It is compiled together with the
@@ -77,6 +77,15 @@ namespace Assets.Scripts.Vizzy
             }
         }
 
+        private sealed class SourceLineMap
+        {
+            public string ClassName;
+            public int BaseLine;
+            public int EndLine;
+            public int LineCount;
+            public string SourceKey;
+        }
+
         private sealed class ProgramCompilation
         {
             public Evaluator Evaluator;
@@ -89,6 +98,32 @@ namespace Assets.Scripts.Vizzy
             new Dictionary<string, CompiledExpression>(StringComparer.Ordinal);
         private static readonly Dictionary<string, string> Errors =
             new Dictionary<string, string>(StringComparer.Ordinal);
+
+        // Mono cannot unload an emitted assembly independently. Keep only diagnostics
+        // for the editor. No evaluator or user-defined static state crosses into flight.
+        private sealed class CheckResult
+        {
+            public string CompilerError;
+            public readonly Dictionary<string, string> Entries = new Dictionary<string, string>(StringComparer.Ordinal);
+        }
+
+        private const int MaxCheckResults = 64;
+        private const int MaxStandaloneEntries = 16;
+        private const int AutoCompileLimit = 128;
+        private static readonly Dictionary<string, CheckResult> Checks = new Dictionary<string, CheckResult>();
+        private static readonly Queue<string> CheckOrder = new Queue<string>();
+        private static readonly Queue<string> StandaloneOrder = new Queue<string>();
+        private static int _automaticCompilations;
+
+        internal static bool AutoCompilePaused => _automaticCompilations >= AutoCompileLimit;
+
+        internal static void ResumeAutoCompile()
+        {
+            lock (Sync)
+            {
+                if (AutoCompilePaused) _automaticCompilations = 0;
+            }
+        }
 
         private static List<ExpressionSource> _programSources = new List<ExpressionSource>();
         private static ProgramCompilation _program;
@@ -163,6 +198,13 @@ namespace Assets.Scripts.Vizzy
                     compiled = null;
                 }
 
+                if (StandaloneOrder.Count >= MaxStandaloneEntries)
+                {
+                    string oldest = StandaloneOrder.Dequeue();
+                    Cache.Remove(oldest);
+                    Errors.Remove(oldest);
+                }
+                StandaloneOrder.Enqueue(key);
                 if (compiled != null)
                 {
                     Cache[key] = compiled;
@@ -212,13 +254,13 @@ namespace Assets.Scripts.Vizzy
                 if (!string.IsNullOrEmpty(compilation.Error))
                 {
                     UnityEngine.Debug.LogError(
-                        "[VizzyCode] C# definitions failed to compile:\n" + compilation.Error);
+                        "[VZCode] C# definitions failed to compile:\n" + compilation.Error);
                     return;
                 }
 
                 foreach (CustomExpression expression in program.CustomExpressions)
                 {
-                    CustomCSharpExpression csharp = expression as CustomCSharpExpression;
+                    VZCodeCSharpExpression csharp = expression as VZCodeCSharpExpression;
                     if (csharp == null || string.IsNullOrEmpty(csharp.ClassName))
                     {
                         continue;
@@ -231,7 +273,7 @@ namespace Assets.Scripts.Vizzy
                     if (!string.IsNullOrEmpty(error))
                     {
                         UnityEngine.Debug.LogError(
-                            "[VizzyCode] C# expression '" + csharp.Name + "': " + error);
+                            "[VZCode] C# expression '" + csharp.Name + "': " + error);
                     }
                 }
             }
@@ -249,7 +291,7 @@ namespace Assets.Scripts.Vizzy
             {
                 foreach (CustomExpression expression in program.CustomExpressions)
                 {
-                    CustomCSharpExpression csharp = expression as CustomCSharpExpression;
+                    VZCodeCSharpExpression csharp = expression as VZCodeCSharpExpression;
                     if (csharp != null && !string.IsNullOrEmpty(csharp.ClassName))
                     {
                         sources.Add(new ExpressionSource(
@@ -304,7 +346,7 @@ namespace Assets.Scripts.Vizzy
                         names.Append(source.ClassName);
                     }
 
-                    UnityEngine.Debug.Log("[VizzyCode] registered " + list.Count +
+                    UnityEngine.Debug.Log("[VZCode] registered " + list.Count +
                         " C# definition(s): " + names);
                 }
             }
@@ -323,23 +365,106 @@ namespace Assets.Scripts.Vizzy
         {
             if (string.IsNullOrEmpty(className))
             {
-                return "类名不能为空。";
+                return L.T("类名不能为空。", "A class name is required.");
             }
 
             List<ExpressionSource> sources = GetSources(program);
             List<ExpressionSource> overridden = OverrideSources(
                 sources, code, className, methodName);
 
+            return CheckSources(overridden, new ExpressionSource(code, className, methodName));
+        }
+
+        /// <summary>
+        /// Compiles an explicit source list (the program's definitions with any pending
+        /// editor drafts applied) and validates <paramref name="primary"/>. The multi-class
+        /// editor uses this so pending edits in classes other than the active one are still
+        /// checked by Compile.
+        /// </summary>
+        public static string CheckSources(
+            IList<ExpressionSource> sources,
+            ExpressionSource primary)
+        {
+            string error;
+            TryCheckSources(sources, primary, false, out error);
+            return error;
+        }
+
+        // False means that no check ran. It must never be presented as a successful compile.
+        internal static bool TryCheckSources(IList<ExpressionSource> sources, ExpressionSource primary,
+            bool automatic, out string error)
+        {
+            if (primary == null || string.IsNullOrEmpty(primary.ClassName))
+            {
+                error = L.T("类名不能为空。", "A class name is required.");
+                return true;
+            }
+
+            List<ExpressionSource> list = new List<ExpressionSource>();
+            bool primaryPresent = false;
+            if (sources != null)
+            {
+                foreach (ExpressionSource source in sources)
+                {
+                    if (source == null || string.IsNullOrEmpty(source.ClassName))
+                    {
+                        continue;
+                    }
+
+                    list.Add(new ExpressionSource(source.Code, source.ClassName, source.MethodName));
+                    if (string.Equals(source.ClassName, primary.ClassName, StringComparison.Ordinal))
+                    {
+                        primaryPresent = true;
+                    }
+                }
+            }
+
+            if (!primaryPresent)
+            {
+                list.Add(new ExpressionSource(primary.Code, primary.ClassName, primary.MethodName));
+            }
+
+            string key = ComputeKey(ComputeSignature(list), L.English ? "en" : "zh", string.Empty);
+            string entry = EntryKey(primary);
             lock (Sync)
             {
-                ProgramCompilation compilation = CompileProgram(overridden);
-                if (!string.IsNullOrEmpty(compilation.Error))
+                CheckResult result;
+                if (Checks.TryGetValue(key, out result))
                 {
-                    return compilation.Error;
+                    if (!string.IsNullOrEmpty(result.CompilerError))
+                    {
+                        error = PrioritizeDiagnostics(result.CompilerError, primary.ClassName);
+                        return true;
+                    }
+                    if (result.Entries.TryGetValue(entry, out error)) return true;
                 }
 
-                return Validate(compilation, new ExpressionSource(code, className, methodName));
+                error = null;
+                if (automatic && AutoCompilePaused) return false;
+                if (automatic) _automaticCompilations++;
+                var compilation = CompileProgram(list, collectLocations: false);
+                result = new CheckResult { CompilerError = compilation.Error };
+                if (string.IsNullOrEmpty(compilation.Error))
+                {
+                    foreach (var source in list)
+                        result.Entries[EntryKey(source)] = Validate(compilation, source);
+                    result.Entries[entry] = Validate(compilation, primary);
+                }
+                if (!Checks.ContainsKey(key))
+                {
+                    if (CheckOrder.Count >= MaxCheckResults) Checks.Remove(CheckOrder.Dequeue());
+                    CheckOrder.Enqueue(key);
+                }
+                Checks[key] = result;
+                error = PrioritizeDiagnostics(string.IsNullOrEmpty(result.CompilerError)
+                    ? result.Entries[entry] : result.CompilerError, primary.ClassName);
+                return true;
             }
+        }
+
+        private static string EntryKey(ExpressionSource source)
+        {
+            return source.ClassName + "\0" + source.MethodName;
         }
 
         /// <summary>
@@ -361,20 +486,14 @@ namespace Assets.Scripts.Vizzy
                         ProgramCompilation program = GetProgramCompilation();
                         if (!string.IsNullOrEmpty(program.Error))
                         {
-                            return program.Error;
+                            return PrioritizeDiagnostics(program.Error, className);
                         }
 
-                        return Validate(program, exact);
+                        return PrioritizeDiagnostics(Validate(program, exact), className);
                     }
 
-                    ProgramCompilation overridden = CompileProgram(
-                        OverrideSources(_programSources, code, className, methodName));
-                    if (!string.IsNullOrEmpty(overridden.Error))
-                    {
-                        return overridden.Error;
-                    }
-
-                    return Validate(overridden, new ExpressionSource(code, className, methodName));
+                    return CheckSources(OverrideSources(_programSources, code, className, methodName),
+                        new ExpressionSource(code, className, methodName));
                 }
             }
 
@@ -552,9 +671,9 @@ namespace Assets.Scripts.Vizzy
             StringBuilder signature = new StringBuilder();
             foreach (ExpressionSource source in sources)
             {
-                signature.Append(source.ClassName).Append('\u001f')
-                    .Append(source.MethodName).Append('\u001f')
-                    .Append(source.Code).Append('\u001e');
+                signature.Append(source.ClassName?.Length ?? 0).Append(':').Append(source.ClassName)
+                    .Append(source.MethodName?.Length ?? 0).Append(':').Append(source.MethodName)
+                    .Append(source.Code?.Length ?? 0).Append(':').Append(source.Code);
             }
 
             return signature.ToString();
@@ -600,7 +719,7 @@ namespace Assets.Scripts.Vizzy
             return result;
         }
 
-        private static ProgramCompilation CompileProgram(IList<ExpressionSource> sources)
+        private static ProgramCompilation CompileProgram(IList<ExpressionSource> sources, bool collectLocations = true)
         {
             ProgramCompilation result = new ProgramCompilation();
             if (sources == null || sources.Count == 0)
@@ -616,20 +735,34 @@ namespace Assets.Scripts.Vizzy
             try
             {
                 AddReferences(evaluator);
-                string combined = CombineSources(sources) + BuiltInSource;
-                string compileResult = evaluator.Compile(combined, out _);
+                List<SourceLineMap> sourceMap;
+                string combined = CombineSources(sources, out sourceMap) + BuiltInSource;
+                if (collectLocations)
+                {
+                    for (int i = 0; i < sourceMap.Count; i++)
+                        sourceMap[i].SourceKey = RuntimeSourceKey(sources[i].Code);
+                }
+                string compileResult = CompileWithLocations(evaluator, combined, collectLocations ? sourceMap : null);
                 if (printer.ErrorsCount > 0 || !string.IsNullOrEmpty(compileResult))
                 {
-                    result.Error = FormatDiagnostics(diagnostics.ToString(), compileResult);
+                    result.Error = FormatDiagnostics(
+                        diagnostics.ToString(),
+                        compileResult,
+                        sourceMap);
                     return result;
                 }
 
+                // Each Evaluate emits another assembly. The built-in helper is compiled
+                // in the same assembly as all user files, so look it up only once.
+                Assembly assembly = ((Type)evaluator.Evaluate("typeof(VzCodeMath)")).Assembly;
                 foreach (ExpressionSource source in sources)
                 {
                     object typeObject;
                     try
                     {
-                        typeObject = evaluator.Evaluate("typeof(" + source.ClassName + ")");
+                        // Preserve the evaluator's resolution of nested or imported types.
+                        typeObject = assembly.GetType(source.ClassName, false) ??
+                            evaluator.Evaluate("typeof(" + source.ClassName + ")");
                     }
                     catch (Exception ex)
                     {
@@ -658,22 +791,61 @@ namespace Assets.Scripts.Vizzy
             }
         }
 
-        private static string CombineSources(IEnumerable<ExpressionSource> sources)
+        private static string CombineSources(
+            IEnumerable<ExpressionSource> sources,
+            out List<SourceLineMap> map)
         {
+            List<ExpressionSource> list = sources == null
+                ? new List<ExpressionSource>()
+                : (sources as List<ExpressionSource> ??
+                   new List<ExpressionSource>(sources));
             HashSet<string> usings = new HashSet<string>(StringComparer.Ordinal);
-            StringBuilder body = new StringBuilder();
 
-            foreach (ExpressionSource source in sources)
+            // First pass: collect the leading using directives emitted once at the top.
+            foreach (ExpressionSource source in list)
+            {
+                string code = (source.Code ?? string.Empty).Replace("\r\n", "\n");
+                foreach (string line in code.Split('\n'))
+                {
+                    string trimmed = line.Trim();
+                    if (trimmed.Length == 0 ||
+                        trimmed.StartsWith("//", StringComparison.Ordinal) ||
+                        trimmed.StartsWith("/*", StringComparison.Ordinal) ||
+                        trimmed.StartsWith("*", StringComparison.Ordinal) ||
+                        trimmed.StartsWith("#", StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    if (trimmed.StartsWith("using ", StringComparison.Ordinal) &&
+                        trimmed.EndsWith(";", StringComparison.Ordinal))
+                    {
+                        usings.Add(trimmed);
+                        continue;
+                    }
+
+                    break;
+                }
+            }
+
+            int headerLines = usings.Count + 1;
+            StringBuilder body = new StringBuilder();
+            map = new List<SourceLineMap>();
+            int virtualLine = headerLines + 1;
+
+            foreach (ExpressionSource source in list)
             {
                 string code = (source.Code ?? string.Empty).Replace("\r\n", "\n");
                 string[] lines = code.Split('\n');
                 bool header = true;
+                int baseLine = virtualLine;
 
-                // The collected usings are emitted once at the top of the combined
-                // file, which would shift every diagnostic by that header. Reset the
-                // reported line number at the start of every source instead, so the
-                // problems panel shows the line the user actually edited.
-                body.AppendLine("#line 1");
+                // Numeric #line only. A filename form (#line 1 "Class.cs") makes
+                // Mono.CSharp call CompilerContext.LookupFile, which is null under
+                // Evaluator and crashes compilation. Each source instead gets a unique
+                // virtual line range; FormatDiagnostics maps those rows back to
+                // "Class.cs(line,col)" after compiling.
+                body.AppendLine("#line " + baseLine);
 
                 foreach (string line in lines)
                 {
@@ -687,16 +859,17 @@ namespace Assets.Scripts.Vizzy
                             trimmed.StartsWith("#", StringComparison.Ordinal))
                         {
                             body.AppendLine(line);
+                            virtualLine++;
                             continue;
                         }
 
                         if (trimmed.StartsWith("using ", StringComparison.Ordinal) &&
                             trimmed.EndsWith(";", StringComparison.Ordinal))
                         {
-                            usings.Add(trimmed);
-                            // Keep the line count identical to the editor so compiler
-                            // diagnostics map back to the line numbers the user sees.
+                            // Keep the line count identical to the editor so mapped
+                            // diagnostics point at the line the user actually edited.
                             body.AppendLine();
+                            virtualLine++;
                             continue;
                         }
 
@@ -704,9 +877,20 @@ namespace Assets.Scripts.Vizzy
                     }
 
                     body.AppendLine(line);
+                    virtualLine++;
                 }
 
                 body.AppendLine();
+                virtualLine++;
+                map.Add(new SourceLineMap
+                {
+                    ClassName = source.ClassName,
+                    BaseLine = baseLine,
+                    // Include the blank separator so an end-of-file error (for example a
+                    // missing closing brace) is still attributed to this class.
+                    EndLine = baseLine + lines.Length,
+                    LineCount = lines.Length
+                });
             }
 
             StringBuilder combined = new StringBuilder();
@@ -730,7 +914,7 @@ namespace Assets.Scripts.Vizzy
             Type type;
             if (!compilation.Types.TryGetValue(source.ClassName, out type))
             {
-                return "类不存在：" + source.ClassName;
+                return L.T("类不存在：", "Class not found: ") + source.ClassName;
             }
 
             if (string.IsNullOrEmpty(source.MethodName))
@@ -741,8 +925,8 @@ namespace Assets.Scripts.Vizzy
             MethodInfo method = FindEntryMethod(type, source.MethodName);
             if (method == null)
             {
-                return "方法不存在：" + source.ClassName + "." + source.MethodName +
-                    "，它必须是 public、接收一个 IThreadContext 参数并返回非 void。";
+                return L.T("方法不存在：", "Method not found: ") + source.ClassName + "." + source.MethodName +
+                    L.T("，它必须是 public、接收一个 IThreadContext 参数并返回非 void。", ". It must be public, take one IThreadContext parameter and return a value.");
             }
 
             return null;
@@ -786,66 +970,86 @@ namespace Assets.Scripts.Vizzy
             Evaluator evaluator = new Evaluator(compilerContext);
             AddReferences(evaluator);
 
-            CompiledMethod compiledMethod;
             string compileResult;
             try
             {
-                compileResult = evaluator.Compile(code + BuiltInSource, out compiledMethod);
+                string normalizedCode = (code ?? string.Empty).Replace("\r\n", "\n");
+                int codeLines = normalizedCode.Split('\n').Length;
+                List<SourceLineMap> singleMap = new List<SourceLineMap>
+                {
+                    new SourceLineMap
+                    {
+                        ClassName = className,
+                        BaseLine = 1,
+                        EndLine = codeLines + 1,
+                        LineCount = codeLines
+                    }
+                };
+                string source = normalizedCode + "\n#line " + (codeLines + 2) + "\n" +
+                    BuiltInSource;
+                singleMap[0].SourceKey = RuntimeSourceKey(normalizedCode);
+                compileResult = CompileWithLocations(evaluator, source, singleMap);
+
+                if (printer.ErrorsCount > 0 || !string.IsNullOrEmpty(compileResult))
+                {
+                    error = FormatDiagnostics(
+                        diagnostics.ToString(),
+                        compileResult,
+                        singleMap);
+                    return null;
+                }
+
+                Type type;
+                int errorsBeforeTypeLoad = printer.ErrorsCount;
+                try
+                {
+                    object typeObject = evaluator.Evaluate("typeof(" + className + ")");
+                    type = typeObject as Type;
+                }
+                catch (Exception ex)
+                {
+                    error = "Class lookup failed: " + ex.Message;
+                    return null;
+                }
+
+                if (printer.ErrorsCount > errorsBeforeTypeLoad)
+                {
+                    error = FormatDiagnostics(
+                        diagnostics.ToString(),
+                        null,
+                        singleMap);
+                    return null;
+                }
+
+                if (type == null)
+                {
+                    error = "Class '" + className + "' was not found in the compiled source.";
+                    return null;
+                }
+
+                MethodInfo method = type
+                    .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static)
+                    .FirstOrDefault(m =>
+                        m.Name == methodName &&
+                        m.GetParameters().Length == 1 &&
+                        m.ReturnType != typeof(void) &&
+                        IsContextParameter(m.GetParameters()[0].ParameterType));
+
+                if (method == null)
+                {
+                    error = "Method '" + methodName +
+                        "(IThreadContext)' was not found on class '" + className +
+                        "'. It must be public, take one IThreadContext parameter and return a value.";
+                    return null;
+                }
+
+                return new CompiledExpression(evaluator, type, method);
             }
             catch (Exception ex)
             {
                 error = "Compiler failed: " + ex.Message;
                 return null;
             }
-
-            if (printer.ErrorsCount > 0 || !string.IsNullOrEmpty(compileResult))
-            {
-                error = FormatDiagnostics(diagnostics.ToString(), compileResult);
-                return null;
-            }
-
-            Type type;
-            int errorsBeforeTypeLoad = printer.ErrorsCount;
-            try
-            {
-                object typeObject = evaluator.Evaluate("typeof(" + className + ")");
-                type = typeObject as Type;
-            }
-            catch (Exception ex)
-            {
-                error = "Class lookup failed: " + ex.Message;
-                return null;
-            }
-
-            if (printer.ErrorsCount > errorsBeforeTypeLoad)
-            {
-                error = FormatDiagnostics(diagnostics.ToString(), null);
-                return null;
-            }
-
-            if (type == null)
-            {
-                error = "Class '" + className + "' was not found in the compiled source.";
-                return null;
-            }
-
-            MethodInfo method = type
-                .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static)
-                .FirstOrDefault(m =>
-                    m.Name == methodName &&
-                    m.GetParameters().Length == 1 &&
-                    m.ReturnType != typeof(void) &&
-                    IsContextParameter(m.GetParameters()[0].ParameterType));
-
-            if (method == null)
-            {
-                error = "Method '" + methodName +
-                    "(IThreadContext)' was not found on class '" + className +
-                    "'. It must be public, take one IThreadContext parameter and return a value.";
-                return null;
-            }
-
-            return new CompiledExpression(evaluator, type, method);
         }
 
         private static bool IsContextParameter(Type parameterType)
@@ -867,7 +1071,16 @@ namespace Assets.Scripts.Vizzy
             ReferenceAssembly(evaluator, typeof(IThreadContext).Assembly, referenced);
             ReferenceAssembly(evaluator, typeof(Vz).Assembly, referenced);
             ReferenceAssembly(evaluator, typeof(UnityEngine.Vector3).Assembly, referenced);
+            // MathNet.Numerics (net48 build) references System.Numerics and
+            // System.Runtime.Serialization; both ship with the game and must be visible to
+            // the evaluator so Matrix/Vector/Complex types resolve in user expressions.
+            ReferenceAssembly(evaluator, typeof(System.Numerics.Complex).Assembly, referenced);
+            ReferenceAssembly(
+                evaluator,
+                typeof(System.Runtime.Serialization.DataContractAttribute).Assembly,
+                referenced);
 
+            bool mathNetFound = false;
             foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
                 if (assembly == null || assembly.IsDynamic)
@@ -882,9 +1095,34 @@ namespace Assets.Scripts.Vizzy
                     name == "System.Xml.Linq" ||
                     // ALGLIB (convex QP / L-BFGS) ships as a separate plugin assembly.
                     name == "alglib408gpl_net2" ||
+                    // Math.NET Numerics (matrices, statistics, interpolation, FFT, ...).
+                    name == "MathNet.Numerics" ||
                     name.StartsWith("UnityEngine.", StringComparison.Ordinal))
                 {
                     ReferenceAssembly(evaluator, assembly, referenced);
+                    if (name == "MathNet.Numerics")
+                    {
+                        mathNetFound = true;
+                    }
+                }
+            }
+
+            if (!mathNetFound)
+            {
+                try
+                {
+                    ReferenceAssembly(
+                        evaluator,
+                        Assembly.Load("MathNet.Numerics"),
+                        referenced);
+                }
+                catch (Exception ex)
+                {
+                    // The plugin is missing; user expressions that reference MathNet will
+                    // get the normal compiler error instead of breaking other expressions.
+                    UnityEngine.Debug.LogWarning(
+                        "[VZCode] MathNet.Numerics assembly could not be referenced; " +
+                        "MathNet expressions will fail to compile. " + ex.Message);
                 }
             }
         }
@@ -916,7 +1154,10 @@ namespace Assets.Scripts.Vizzy
             }
         }
 
-        private static string FormatDiagnostics(string diagnostics, string compileResult)
+        private static string FormatDiagnostics(
+            string diagnostics,
+            string compileResult,
+            List<SourceLineMap> map = null)
         {
             List<string> errors = new List<string>();
             if (!string.IsNullOrEmpty(diagnostics))
@@ -925,19 +1166,19 @@ namespace Assets.Scripts.Vizzy
                 {
                     if (line.IndexOf("error CS", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
-                        errors.Add(line.Trim());
+                        errors.Add(LabelDiagnostic(line.Trim(), map));
                     }
                 }
             }
 
             if (errors.Count == 0 && !string.IsNullOrEmpty(compileResult))
             {
-                errors.Add(compileResult.Trim());
+                errors.Add(LabelDiagnostic(compileResult.Trim(), map));
             }
 
             if (errors.Count == 0 && !string.IsNullOrEmpty(diagnostics))
             {
-                errors.Add(diagnostics.Trim());
+                errors.Add(LabelDiagnostic(diagnostics.Trim(), map));
             }
 
             if (errors.Count == 0)
@@ -945,7 +1186,133 @@ namespace Assets.Scripts.Vizzy
                 errors.Add("Unknown compile error.");
             }
 
-            return string.Join("\n", errors.Take(8));
+            return string.Join("\n", errors);
+        }
+
+        /// <summary>
+        /// Replaces the unique virtual row emitted by CombineSources with the user's line
+        /// number and a class file prefix, e.g. "(14,5): error CS1002" becomes
+        /// "ZEMZEV.cs(3,5): error CS1002". The filename form of #line cannot be used with
+        /// Evaluator (CompilerContext.LookupFile is null), so this mapping is done here.
+        /// </summary>
+        private static string LabelDiagnostic(string line, List<SourceLineMap> map)
+        {
+            if (map == null || map.Count == 0 || string.IsNullOrEmpty(line))
+            {
+                return line;
+            }
+
+            int open = line.IndexOf('(');
+            if (open < 0)
+            {
+                return line;
+            }
+
+            int comma = line.IndexOf(',', open + 1);
+            if (comma < 0)
+            {
+                return line;
+            }
+
+            int close = line.IndexOf(')', comma + 1);
+            if (close < 0)
+            {
+                return line;
+            }
+
+            int row;
+            if (!int.TryParse(
+                    line.Substring(open + 1, comma - open - 1).Trim(),
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out row))
+            {
+                return line;
+            }
+
+            string columnText = line.Substring(comma + 1, close - comma - 1).Trim();
+            if (columnText.EndsWith("+", StringComparison.Ordinal))
+            {
+                columnText = columnText.Substring(0, columnText.Length - 1);
+            }
+
+            int column;
+            if (!int.TryParse(
+                    columnText,
+                    NumberStyles.Integer,
+                    CultureInfo.InvariantCulture,
+                    out column))
+            {
+                return line;
+            }
+
+            foreach (SourceLineMap entry in map)
+            {
+                if (string.IsNullOrEmpty(entry.ClassName) ||
+                    row < entry.BaseLine ||
+                    row > entry.EndLine)
+                {
+                    continue;
+                }
+
+                int localRow = row - entry.BaseLine + 1;
+                if (entry.LineCount > 0 && localRow > entry.LineCount)
+                {
+                    localRow = entry.LineCount;
+                }
+
+                return entry.ClassName + ".cs(" + localRow + "," + column + ")" +
+                       line.Substring(close + 1);
+            }
+
+            return line;
+        }
+
+        /// <summary>
+        /// Puts diagnostics for the class currently open in the editor first while keeping
+        /// errors from other expressions (still labelled with their .cs name) available
+        /// below. This makes a compile failure actionable even when the program compiles
+        /// several C# expressions together.
+        /// </summary>
+        private static string PrioritizeDiagnostics(string error, string className)
+        {
+            if (string.IsNullOrEmpty(error) || string.IsNullOrEmpty(className))
+            {
+                return error;
+            }
+
+            string fileMarker = className + ".cs(";
+            string classMarker = className + ".";
+            List<string> current = new List<string>();
+            List<string> others = new List<string>();
+            foreach (string rawLine in error.Split('\n'))
+            {
+                string line = rawLine.Trim();
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                bool belongsToCurrent =
+                    line.IndexOf(fileMarker, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    line.IndexOf(classMarker, StringComparison.Ordinal) >= 0;
+                if (belongsToCurrent)
+                {
+                    current.Add(line);
+                }
+                else
+                {
+                    others.Add(line);
+                }
+            }
+
+            if (current.Count == 0)
+            {
+                return string.Join("\n", others);
+            }
+
+            current.AddRange(others);
+            return string.Join("\n", current);
         }
 
         private static string ComputeKey(string code, string className, string methodName)

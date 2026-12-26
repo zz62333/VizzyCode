@@ -16,7 +16,7 @@ namespace Assets.Scripts.Vizzy
     {
         private static void Postfix(InstructionElementScript __instance, ProgramNode node)
         {
-            CustomVizzyInstruction custom = node as CustomVizzyInstruction;
+            VZCodeLegacyBlock custom = node as VZCodeLegacyBlock;
             if (custom == null || string.IsNullOrEmpty(custom.Label))
             {
                 return;

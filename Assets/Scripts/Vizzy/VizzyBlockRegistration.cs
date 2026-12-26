@@ -14,55 +14,61 @@ namespace Assets.Scripts.Vizzy
     /// </summary>
     public static class VizzyBlockRegistration
     {
-        // Old square instruction type, kept for XML compatibility. It is no longer shown
-        // in the toolbox; the definition/call custom expression is the user-facing node.
-        public const string XmlName = "VizzyCodeLegacyBlock";
-        public const string StyleId = "vizzycode-vizzy-block";
+        // ProgramSerializer indexes both the XML tag and the CLR type's short name.
+        public const string XmlName = nameof(VZCodeLegacyBlock);
+        public const string StyleId = "vzcode-vizzy-block";
         public const string DefaultLabel = "My Block";
         public const string StyleFormat = "My Vizzy Block";
 
         /// <summary>
         /// The XML element name of the C# expression definition.
         /// </summary>
-        public const string CSharpExpressionXmlName = "VizzyCodeCSharpExpression";
+        public const string CSharpExpressionXmlName = nameof(VZCodeCSharpExpression);
 
         /// <summary>
         /// The XML element name of the square C# call instruction.
         /// </summary>
-        public const string CSharpCallXmlName = "VizzyCodeCSharpCall";
+        public const string CSharpCallXmlName = nameof(VZCodeCSharpCall);
 
         /// <summary>
         /// The style of the generic square C# call block. The (0) is an empty input slot
         /// that accepts the round expression/class the user wants to run.
         /// </summary>
-        public const string CSharpCallStyleId = "vizzycode-call-csharp-instruction";
-        public const string CSharpCallStyleFormat = "执行 (0)";
+        public const string CSharpCallStyleId = "vzcode-call-csharp-instruction";
+        public static string CSharpCallStyleFormat => L.T("执行 (0)", "Run (0)");
 
         /// <summary>
         /// Light-blue style used by this mod's C# definition and call blocks.
         /// </summary>
-        public const string CSharpBlockStyleId = "vizzycode-csharp-expression";
-        public const string CSharpCallBlockStyleId = "vizzycode-csharp-call";
-        public const string CSharpBlockColorId = "VizzyCodeBlue";
+        public const string CSharpBlockStyleId = "vzcode-csharp-expression";
+        public const string CSharpCallBlockStyleId = "vzcode-csharp-call";
+        public const string CSharpBlockColorId = "VZCodeBlue";
         public const string CSharpBlockColor = "#5BC0EB";
 
         /// <summary>
         /// The toolbox category used for creating and calling C# expressions.
         /// </summary>
-        public const string CSharpExpressionCategoryName = "VizzyCode C# Expressions";
+        public const string CSharpExpressionCategoryName = "VZCode C# Expressions";
 
         /// <summary>
         /// The toolbox category display name.
         /// </summary>
-        public const string CSharpExpressionCategoryDisplayName = "我的 C# 表达式";
+        public static string CSharpExpressionCategoryDisplayName => L.T("我的 C# 表达式", "My C# Expressions");
+
+        /// <summary>
+        /// The id of the game's built-in custom expression category. C# definitions are
+        /// stored in FlightProgram.CustomExpressions too, so they have to be filtered out
+        /// of this category while it is rebuilt.
+        /// </summary>
+        public const string NativeCustomExpressionsCategoryName = "Custom Expressions";
 
         /// <summary>
         /// The default name of a new C# expression definition.
         /// </summary>
-        public const string CSharpExpressionDefaultName = "我的 C# 表达式";
+        public static string CSharpExpressionDefaultName => L.T("我的 C# 表达式", "My C# Expressions");
 
         /// <summary>
-        /// The icon used by the category button.
+        /// Native fallback until CSharpCategoryIconPatch overrides the button sprite.
         /// </summary>
         public const string CategoryIcon = "Ui/Vizzy/ToolboxIconCustomExpressions";
 
@@ -107,31 +113,38 @@ namespace Assets.Scripts.Vizzy
                 xmlLookup,
                 typeLookup,
                 XmlName,
-                typeof(CustomVizzyInstruction),
-                () => new CustomVizzyInstruction());
+                typeof(VZCodeLegacyBlock),
+                () => new VZCodeLegacyBlock());
 
             AddCreator(
                 serializerType,
                 xmlLookup,
                 typeLookup,
                 CSharpExpressionXmlName,
-                typeof(CustomCSharpExpression),
-                () => new CustomCSharpExpression());
+                typeof(VZCodeCSharpExpression),
+                () => new VZCodeCSharpExpression());
 
             AddCreator(
                 serializerType,
                 xmlLookup,
                 typeLookup,
                 CSharpCallXmlName,
-                typeof(CallCSharpExpressionInstruction),
-                () => new CallCSharpExpressionInstruction());
+                typeof(VZCodeCSharpCall),
+                () => new VZCodeCSharpCall());
 
+            // Read both generations of XML. Only the current creator belongs in
+            // typeLookup so the next save always emits the canonical VZCode names.
+            RegisterReadAlias(xmlLookup, "VizzyCodeLegacyBlock", XmlName);
+            RegisterReadAlias(xmlLookup, "VizzyCodeCSharpExpression", CSharpExpressionXmlName);
+            RegisterReadAlias(xmlLookup, "VizzyCodeCSharpCall", CSharpCallXmlName);
+            RegisterReadAlias(xmlLookup, "CustomVizzyInstruction", XmlName);
+            RegisterReadAlias(xmlLookup, "CustomCSharpExpression", CSharpExpressionXmlName);
+            RegisterReadAlias(xmlLookup, "CallCSharpExpressionInstruction", CSharpCallXmlName);
             _registered = true;
         }
 
         /// <summary>
-        /// Adds the custom expression category (and the old instruction style for
-        /// compatibility) to the VizzyToolbox XML before it is parsed.
+        /// Adds the custom expression category and block styles to the VizzyToolbox XML.
         /// </summary>
         public static void PatchToolboxXml(XElement xml)
         {
@@ -171,7 +184,7 @@ namespace Assets.Scripts.Vizzy
                     new XAttribute("color", "CraftInstruction"),
                     new XAttribute("textColor", CSharpBlockColorId),
                     new XAttribute("format", CSharpCallStyleFormat),
-                    new XAttribute("tooltip", "把要运行的 C# 类圆形块放进空槽")));
+                    new XAttribute("tooltip", L.T("把要运行的 C# 类圆形块放进空槽", "Drop a round C# class block in the slot"))));
             }
 
             if (styles != null &&
@@ -182,7 +195,7 @@ namespace Assets.Scripts.Vizzy
                     new XAttribute("id", CSharpBlockStyleId),
                     new XAttribute("color", CSharpBlockColorId),
                     new XAttribute("format", string.Empty),
-                    new XAttribute("tooltip", "C# 表达式")));
+                    new XAttribute("tooltip", L.T("C# 表达式", "C# expression"))));
             }
             if (styles != null &&
                 !styles.Elements("Style").Any(e => (string)e.Attribute("id") == CSharpCallBlockStyleId))
@@ -193,7 +206,7 @@ namespace Assets.Scripts.Vizzy
                     new XAttribute("color", "CraftInstruction"),
                     new XAttribute("textColor", CSharpBlockColorId),
                     new XAttribute("format", string.Empty),
-                    new XAttribute("tooltip", "调用 C# 表达式")));
+                    new XAttribute("tooltip", L.T("调用 C# 表达式", "Call C# expression"))));
             }
 
             XElement categories = xml.Element("Categories");
@@ -208,6 +221,11 @@ namespace Assets.Scripts.Vizzy
                     new XAttribute("displayName", CSharpExpressionCategoryDisplayName),
                     new XAttribute("icon", CategoryIcon)));
             }
+        }
+
+        private static void RegisterReadAlias(IDictionary lookup, string alias, string current)
+        {
+            if (!lookup.Contains(alias)) lookup.Add(alias, lookup[current]);
         }
 
         private static void AddCreator(

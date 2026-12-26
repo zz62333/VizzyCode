@@ -12,18 +12,18 @@ namespace Assets.Scripts.Vizzy.CodeUi
     {
         // Window chrome.
         public static readonly Color EditorBackground = Hex("#1E1E1E");
-        public static readonly Color SidebarBackground = Hex("#252526");
-        public static readonly Color ActivityBarBackground = Hex("#333333");
-        public static readonly Color TitleBarBackground = Hex("#323233");
-        public static readonly Color TabBarBackground = Hex("#252526");
+        public static readonly Color SidebarBackground = Hex("#181818");
+        public static readonly Color ActivityBarBackground = Hex("#181818");
+        public static readonly Color TitleBarBackground = Hex("#181818");
+        public static readonly Color TabBarBackground = Hex("#2B2B2B");
         public static readonly Color TabActiveBackground = Hex("#1E1E1E");
-        public static readonly Color TabInactiveBackground = Hex("#2D2D2D");
-        public static readonly Color StatusBarBackground = Hex("#007ACC");
+        public static readonly Color TabInactiveBackground = Hex("#181818");
+        public static readonly Color StatusBarBackground = Hex("#006BB3");
         public static readonly Color PanelBorder = Hex("#2B2B2B");
         public static readonly Color StrongBorder = Hex("#3C3C3C");
-        public static readonly Color InputBackground = Hex("#3C3C3C");
+        public static readonly Color InputBackground = Hex("#2B2B2B");
         public static readonly Color HoverBackground = Hex("#2A2D2E");
-        public static readonly Color SelectedBackground = Hex("#37373D");
+        public static readonly Color SelectedBackground = Hex("#203C56");
         public static readonly Color SuggestionSelected = Hex("#04395E");
         public static readonly Color Accent = Hex("#0078D4");
         public static readonly Color AccentHover = Hex("#1F8AD2");
@@ -31,9 +31,9 @@ namespace Assets.Scripts.Vizzy.CodeUi
         // Text.
         public static readonly Color TextPrimary = Hex("#CCCCCC");
         public static readonly Color TextBright = Hex("#FFFFFF");
-        public static readonly Color TextMuted = Hex("#858585");
-        public static readonly Color TextDim = Hex("#9D9D9D");
-        public static readonly Color TextFaint = Hex("#6A6A6A");
+        public static readonly Color TextMuted = Hex("#989898");
+        public static readonly Color TextDim = Hex("#B1B1B1");
+        public static readonly Color TextFaint = Hex("#939393");
 
         // Code (VS Code Dark+).
         public static readonly Color CodeText = Hex("#D4D4D4");
@@ -54,7 +54,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
         public static readonly Color Caret = Hex("#AEAFAD");
         public static readonly Color ScrollbarHandle = Hex("#424242");
         public static readonly Color ScrollbarHandleHover = Hex("#4F4F4F");
-        public static readonly Color Error = Hex("#F14C4C");
+        public static readonly Color Error = Hex("#F48771");
         public static readonly Color Warning = Hex("#CCA700");
         public static readonly Color Success = Hex("#89D185");
         public static readonly Color StatusMuted = Hex("#D5E8F6");

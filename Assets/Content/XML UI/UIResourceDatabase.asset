@@ -12,11 +12,11 @@ MonoBehaviour:
   m_Script: {fileID: 462600611, guid: a67a49df4508efd41b25d5ea1d54bed1, type: 3}
   m_Name: UIResourceDatabase
   m_EditorClassIdentifier: 
-  PathPrefix: VizzyCode/
+  PathPrefix: VZCode/
   MonitorContainingFolder: 1
   folders:
   - Content/XML UI
   AutomaticallyRemoveEntries: 1
   entries:
-  - path: VizzyCode/UIResourceDatabase
+  - path: VZCode/UIResourceDatabase
     resource: {fileID: 11400000}

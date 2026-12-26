@@ -16,9 +16,9 @@ namespace Assets.Scripts.Vizzy.CodeUi
     /// The visible text is a rich-text overlay; the input field's own text is kept
     /// transparent so the caret and selection still come from TMP_InputField.
     /// </summary>
-    internal sealed class CodeEditorControl : MonoBehaviour
+    internal sealed partial class CodeEditorControl : MonoBehaviour
     {
-        public const float GutterWidth = 58f;
+        public const float GutterWidth = 74f;
         private const float ScrollbarWidth = 12f;
         private const float HorizontalScrollbarHeight = 12f;
         private const float TextMarginLeft = 14f;
@@ -34,11 +34,26 @@ namespace Assets.Scripts.Vizzy.CodeUi
         /// </summary>
         public Func<Event, bool> KeyHandler;
 
+        /// <summary>
+        /// Extra key handler for auxiliary TMP inputs owned by the dialog (find/replace).
+        /// TMP_InputField.Workaround: TmpInputFieldKeyPatch calls this for inputs that are
+        /// not the code editor so Enter/Escape/F3 can be handled before TMP submits them.
+        /// </summary>
+        public static Func<TMP_InputField, Event, bool> AuxKeyHandler;
+
         private static CodeEditorControl _activeInstance;
         private static readonly FieldInfo ScrollPositionField = typeof(TMP_InputField).GetField(
             "m_ScrollPosition",
             BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo ForceRectAdjustmentField = typeof(TMP_InputField).GetField(
+            "m_forceRectTransformAdjustment",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly FieldInfo LastKeyBackspaceField = typeof(TMP_InputField).GetField(
+            "m_isLastKeyBackspace",
+            BindingFlags.Instance | BindingFlags.NonPublic);
         private static int _lastScrollFrame = -1;
+        private static int _controlStateFrame = -1;
+        private static bool _controlShortcutHeld;
 
         internal static bool IsCodeInput(TMP_InputField input)
         {
@@ -46,7 +61,63 @@ namespace Assets.Scripts.Vizzy.CodeUi
             return active != null && active._input == input;
         }
 
-        internal static void HandleWheelScroll(TMP_InputField input, float delta)
+        /// <summary>
+        /// Characters TMP must not insert for the code input: tabs/newlines are managed by
+        /// the editor itself, and any character arriving while Ctrl/Command is held is a
+        /// shortcut (completion, save, comment toggle, ...), not text. AltGr (Ctrl+Alt) is
+        /// left alone so keyboard layouts that need it can still type punctuation.
+        /// </summary>
+        internal static bool ShouldBlockTmpChar(TMP_InputField input, char c)
+        {
+            if (!IsCodeInput(input))
+            {
+                return false;
+            }
+
+            if (c == '\t' || c == '\n' || c == '\r' || c == '\u0003')
+            {
+                return true;
+            }
+
+            return IsControlShortcutHeld();
+        }
+
+        // Pointer events can still arrive when the legacy input backend is disabled.
+        private static bool IsKeyHeld(KeyCode key)
+        {
+            CodeEditorControl active = _activeInstance;
+            if (active == null || active._legacyInputUnavailable)
+            {
+                return false;
+            }
+
+            try
+            {
+                return UnityEngine.Input.GetKey(key);
+            }
+            catch (InvalidOperationException)
+            {
+                active._legacyInputUnavailable = true;
+                return false;
+            }
+        }
+
+        private static bool IsControlShortcutHeld()
+        {
+            int frame = Time.frameCount;
+            if (frame != _controlStateFrame)
+            {
+                _controlStateFrame = frame;
+                bool ctrl = IsKeyHeld(KeyCode.LeftControl) || IsKeyHeld(KeyCode.RightControl) ||
+                            IsKeyHeld(KeyCode.LeftCommand) || IsKeyHeld(KeyCode.RightCommand);
+                bool alt = IsKeyHeld(KeyCode.LeftAlt) || IsKeyHeld(KeyCode.RightAlt);
+                _controlShortcutHeld = ctrl && !alt;
+            }
+
+            return _controlShortcutHeld;
+        }
+
+        internal static void HandleWheelScroll(TMP_InputField input, Vector2 delta)
         {
             CodeEditorControl active = _activeInstance;
             if (active == null || active._input != input)
@@ -65,9 +136,66 @@ namespace Assets.Scripts.Vizzy.CodeUi
 
         private bool _legacyInputUnavailable;
         private int _clickFrame = -1;
+        private int _scrollCaretPosition = -1;
+        private bool _scrollCaretMoved;
+
+        /// <summary>
+        /// TMP_InputField keeps one-shot "scroll the caret into view" flags
+        /// (m_forceRectTransformAdjustment / m_isLastKeyBackspace). Its
+        /// AdjustRectTransformRelativeToViewport method clears them, but our Harmony patch
+        /// skips that method when the caret is already visible. If the flags stay set, the
+        /// next time the user scrolls the caret out of view TMP sees them, snaps the text
+        /// back to the caret and the editor jumps to the first line. Consume the flags
+        /// whenever we suppress TMP's adjustment or take over scrolling ourselves.
+        /// </summary>
+        internal static void ClearTmpCaretAdjustmentFlags(TMP_InputField input)
+        {
+            if (input == null)
+            {
+                return;
+            }
+
+            try
+            {
+                if (ForceRectAdjustmentField != null)
+                {
+                    ForceRectAdjustmentField.SetValue(input, false);
+                }
+
+                if (LastKeyBackspaceField != null)
+                {
+                    LastKeyBackspaceField.SetValue(input, false);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        /// <summary>
+        /// True after the user has scrolled and the caret has not moved since. While the
+        /// caret is unchanged, TMP's "reveal caret" adjustment must not run: otherwise a
+        /// scroll (or the delayed focus/caret render after opening) snaps the text back to
+        /// the caret line. As soon as the caret moves (typing, arrows, click, selection),
+        /// TMP may reveal it normally.
+        /// </summary>
+        internal static bool ShouldSuppressTmpCaretAdjustment(TMP_InputField input)
+        {
+            CodeEditorControl active = _activeInstance;
+            return active != null &&
+                   active._input == input &&
+                   active._scrollCaretPosition >= 0 &&
+                   !active._scrollCaretMoved &&
+                   active._scrollCaretPosition == input.caretPosition;
+        }
 
         private void Update()
         {
+            if (_legacyInputUnavailable)
+            {
+                return;
+            }
+
             TrackPointerDown();
 
             if (_input == null || _input.textViewport == null || !_input.isFocused ||
@@ -76,11 +204,11 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
-            float wheel;
+            Vector2 wheel;
             Vector3 mouse;
             try
             {
-                wheel = UnityEngine.Input.mouseScrollDelta.y;
+                wheel = UnityEngine.Input.mouseScrollDelta;
                 mouse = UnityEngine.Input.mousePosition;
             }
             catch (Exception)
@@ -89,7 +217,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
-            if (Mathf.Abs(wheel) < 0.01f)
+            if (wheel.sqrMagnitude < 0.0001f)
             {
                 return;
             }
@@ -158,7 +286,123 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 Time.frameCount - active._clickFrame <= 2;
         }
 
-        private void HandleWheelScroll(float delta)
+        /// <summary>
+        /// Called after TMP_InputField.OnPointerDown. Clicking in the empty area to the
+        /// right of a line must put the caret at the end of that line, not treat the click
+        /// as a double-click on the last character (TMP's fallback selects that character,
+        /// so typing replaced it instead of appending).
+        /// </summary>
+        internal static void HandlePointerDownClick(TMP_InputField input, PointerEventData eventData)
+        {
+            CodeEditorControl active = _activeInstance;
+            if (active == null || active._input != input || input == null || eventData == null)
+            {
+                return;
+            }
+
+            if (eventData.button != PointerEventData.InputButton.Left)
+            {
+                return;
+            }
+
+            if (IsKeyHeld(KeyCode.LeftShift) || IsKeyHeld(KeyCode.RightShift))
+            {
+                // Shift-click extends a selection; keep TMP's selection behavior.
+                return;
+            }
+
+            if (!active.HandleCodeClick(eventData)) active.FixLineEndPointerClick(eventData);
+        }
+
+        private void FixLineEndPointerClick(PointerEventData eventData)
+        {
+            if (_input == null || _input.textComponent == null || _input.textViewport == null)
+            {
+                return;
+            }
+
+            TMP_Text text = _input.textComponent;
+            TMP_TextInfo info = text.textInfo;
+            if (info == null || info.lineCount <= 0 || info.characterCount <= 0)
+            {
+                return;
+            }
+
+            int line = TMP_TextUtilities.FindNearestLine(
+                text,
+                eventData.position,
+                eventData.pressEventCamera);
+            if (line < 0 || line >= info.lineCount)
+            {
+                return;
+            }
+
+            TMP_LineInfo lineInfo = info.lineInfo[line];
+            int first = Mathf.Clamp(lineInfo.firstCharacterIndex, 0, info.characterCount - 1);
+            int last = Mathf.Clamp(lineInfo.lastCharacterIndex, 0, info.characterCount - 1);
+            int lastCharacter = -1;
+            for (int i = last; i >= first; i--)
+            {
+                TMP_CharacterInfo candidate = info.characterInfo[i];
+                if (candidate.character != '\n' && candidate.character != '\r')
+                {
+                    lastCharacter = i;
+                    break;
+                }
+            }
+
+            Vector2 localPoint;
+            if (!RectTransformUtility.ScreenPointToLocalPointInRectangle(
+                    text.rectTransform,
+                    eventData.position,
+                    eventData.pressEventCamera,
+                    out localPoint))
+            {
+                return;
+            }
+
+            int lineEndIndex;
+            if (lastCharacter >= 0)
+            {
+                TMP_CharacterInfo character = info.characterInfo[lastCharacter];
+                if (localPoint.x <= character.topRight.x + 1f)
+                {
+                    // The click is on the text itself (or its left half); leave TMP's
+                    // normal caret/word-selection logic untouched.
+                    return;
+                }
+
+                lineEndIndex = character.index + Mathf.Max(1, character.stringLength);
+            }
+            else
+            {
+                // Empty line: clicking anywhere on it places the caret at its start.
+                lineEndIndex = lineInfo.firstCharacterIndex >= info.characterCount
+                    ? (text.text ?? string.Empty).Length
+                    : info.characterInfo[lineInfo.firstCharacterIndex].index;
+            }
+
+            lineEndIndex = Mathf.Clamp(lineEndIndex, 0, (text.text ?? string.Empty).Length);
+            bool hasSelection = _input.selectionAnchorPosition != _input.selectionFocusPosition;
+            if (!hasSelection && _input.caretPosition == lineEndIndex)
+            {
+                // TMP already placed a collapsed caret at the end of the line; there is
+                // nothing to correct.
+                return;
+            }
+
+            int sourceIndex = _folding.ToSource(lineEndIndex);
+            SelectRange(sourceIndex, sourceIndex);
+        }
+
+        private void PreserveScrollUntilCaretMoves()
+        {
+            ClearTmpCaretAdjustmentFlags(_input);
+            _scrollCaretPosition = _input.caretPosition;
+            _scrollCaretMoved = false;
+        }
+
+        private void HandleWheelScroll(Vector2 delta)
         {
             TMP_Text text = _input == null ? null : _input.textComponent;
             if (text == null || _input.textViewport == null)
@@ -166,51 +410,42 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
-            float viewportHeight = _input.textViewport.rect.height;
-            float scrollable = text.preferredHeight - viewportHeight;
-            if (scrollable <= 0.5f)
+            if (IsKeyHeld(KeyCode.LeftShift) || IsKeyHeld(KeyCode.RightShift))
+            {
+                // Some drivers already translate Shift+wheel into a horizontal delta.
+                if (Mathf.Approximately(delta.x, 0f)) delta.x = -delta.y;
+                delta.y = 0f;
+            }
+
+            float step = GetLineHeight(text) * _scrollLines;
+            Vector2 position = text.rectTransform.anchoredPosition;
+            if (delta.x != 0f && _horizontalScrollable > 0.5f)
+            {
+                OnHorizontalScroll((-position.x + delta.x * step) / _horizontalScrollable);
+                UpdateHorizontalScrollbar(text);
+            }
+
+            if (delta.y == 0f)
             {
                 return;
             }
 
-            float lineHeight = GetLineHeight(text);
-            float lines = GetScrollSensitivity();
-            float position = Mathf.Clamp01(
-                text.rectTransform.anchoredPosition.y / scrollable);
-            position -= delta * (lineHeight * lines / scrollable);
-            position = Mathf.Clamp01(position);
-
-            text.rectTransform.anchoredPosition = new Vector2(
-                text.rectTransform.anchoredPosition.x,
-                scrollable * position);
-
-            if (ScrollPositionField != null)
+            float scrollable = text.preferredHeight - _input.textViewport.rect.height;
+            if (scrollable > 0.5f)
             {
-                try
-                {
-                    ScrollPositionField.SetValue(_input, position);
-                }
-                catch (Exception)
-                {
-                }
-            }
-
-            if (_scrollbar != null)
-            {
-                _updatingVerticalScrollbar = true;
-                _scrollbar.value = position;
-                _updatingVerticalScrollbar = false;
+                OnVerticalScrollbarValueChanged((position.y - delta.y * step) / scrollable);
+                UpdateVerticalScrollbar(text);
             }
         }
 
         private void OnVerticalScrollbarValueChanged(float value)
         {
-            if (_updatingVerticalScrollbar || _input == null || _input.textComponent == null ||
-                _input.textViewport == null)
+            if (_input == null || _input.textComponent == null || _input.textViewport == null)
             {
                 return;
             }
 
+            PreserveScrollUntilCaretMoves();
             TMP_Text text = _input.textComponent;
             float viewportHeight = _input.textViewport.rect.height;
             float scrollable = Mathf.Max(0f, text.preferredHeight - viewportHeight);
@@ -235,12 +470,48 @@ namespace Assets.Scripts.Vizzy.CodeUi
         public static bool TryHandleKey(TMP_InputField input, Event evt)
         {
             CodeEditorControl active = _activeInstance;
-            if (active == null || active._input != input || active.KeyHandler == null)
+            if (active != null && active._input == input && active.KeyHandler != null)
             {
-                return false;
+                return active.KeyHandler(evt) || active.HandleFoldKey(evt);
             }
 
-            return active.KeyHandler(evt);
+            Func<TMP_InputField, Event, bool> aux = AuxKeyHandler;
+            return aux != null && aux(input, evt);
+        }
+
+        /// <summary>
+        /// Captures the pre-edit text and selection before TMP inserts a typed character.
+        /// TMP has no undo stack, so this snapshot is the "before" state for the history.
+        /// </summary>
+        internal static void CaptureBeforeTyping(TMP_InputField input)
+        {
+            CodeEditorControl active = _activeInstance;
+            if (active != null && active._input == input)
+            {
+                active.CaptureBeforeTmpEdit(true);
+            }
+        }
+
+        /// <summary>
+        /// Captures the pre-edit state for keys that TMP handles itself (Backspace,
+        /// Delete, Ctrl+X). Called only after our own key handler declined the key.
+        /// </summary>
+        internal static void CaptureBeforeKey(TMP_InputField input, Event evt)
+        {
+            CodeEditorControl active = _activeInstance;
+            if (active == null || active._input != input || evt == null)
+            {
+                return;
+            }
+
+            if (evt.keyCode == KeyCode.Backspace || evt.keyCode == KeyCode.Delete)
+            {
+                active.CaptureBeforeTmpEdit(true);
+            }
+            else if (evt.keyCode == KeyCode.X && (evt.control || evt.command))
+            {
+                active.CaptureBeforeTmpEdit(false);
+            }
         }
 
         private TMP_InputField _input;
@@ -251,17 +522,23 @@ namespace Assets.Scripts.Vizzy.CodeUi
         private int _lineTopsCount = -1;
         private int _lineTopsVersion = -1;
         private Image _currentLine;
+        private bool _highlightBrackets;
+        private float _scrollLines;
         private Scrollbar _scrollbar;
         private Scrollbar _horizontalScrollbar;
         private Image _scrollbarTrack;
-        private bool _updatingHorizontalScrollbar;
-        private bool _updatingVerticalScrollbar;
         private readonly List<TMP_Text> _syntaxLines = new List<TMP_Text>();
         private string[] _highlightedLines = new string[0];
         private int _syntaxVersion;
         private int _syntaxAppliedVersion = -1;
         private int _syntaxFirstLine = -1;
         private int _syntaxLastLine = -1;
+        private readonly List<TextMatch> _searchMatches = new List<TextMatch>();
+        private int _searchCurrentIndex = -1;
+        private int _bracketOpen = -1;
+        private int _bracketClose = -1;
+        private int _bracketCaret = -1;
+        private string _bracketText;
         private float _syntaxScrollY = float.NaN;
         private float _syntaxViewportHeight = -1f;
         private TMP_FontAsset _syntaxFont;
@@ -278,8 +555,14 @@ namespace Assets.Scripts.Vizzy.CodeUi
         private int _lastCaret = -1;
         private int _lastLine = -1;
         private float _lastViewportHeight = -1f;
+        private float _lastViewportWidth = -1f;
         private bool _suppress;
         private bool _pendingTextChange;
+        private readonly UndoHistory _history = new UndoHistory();
+        private UndoSnapshot _lastKnownState;
+        private UndoSnapshot? _pendingBeforeSnapshot;
+        private bool _pendingTypingLike;
+        private bool _applyingHistory;
         private bool _initialized;
         private bool _renderSyncHooked;
         private TMP_FontAsset _font;
@@ -295,18 +578,32 @@ namespace Assets.Scripts.Vizzy.CodeUi
             get { return _input != null && _input.isFocused; }
         }
 
+        public bool CanUndo
+        {
+            get { return _history.CanUndo; }
+        }
+
+        public bool CanRedo
+        {
+            get { return _history.CanRedo; }
+        }
+
         public string Text
         {
-            get { return _input == null ? string.Empty : _input.text; }
+            get { return _folding.Source; }
         }
 
         public int CaretPosition
         {
-            get { return _input == null ? 0 : _input.caretPosition; }
+            get { return _input == null ? 0 : _folding.ToSource(Mathf.Max(0, _input.caretPosition)); }
         }
 
         public void Initialize(TMP_FontAsset font, float fontSize)
         {
+            ModSettings settings = ModSettings.Instance;
+            WordWrap = settings?.WordWrap?.Value ?? true;
+            _highlightBrackets = settings?.HighlightBrackets?.Value ?? true;
+            SetScrollLines(settings?.EditorScrollLines?.Value ?? 3f);
             _font = font;
             _fontSize = fontSize;
             _syntaxFont = font;
@@ -329,7 +626,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 gameObject.AddComponent<RectMask2D>();
             }
 
-            CreateCurrentLine();
+            SetCurrentLineHighlight(settings?.HighlightCurrentLine?.Value ?? true);
             CreateLineNumbers();
             CreateInput();
             CreateScrollbar();
@@ -448,7 +745,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 rect.anchorMax = new Vector2(0f, 1f);
                 rect.pivot = new Vector2(0f, 1f);
                 rect.anchoredPosition = Vector2.zero;
-                rect.sizeDelta = new Vector2(GutterWidth - 10f, 1f);
+                rect.sizeDelta = new Vector2(GutterWidth - 22f, 1f);
                 _lineNumberLabels.Add(label);
             }
 
@@ -487,7 +784,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
             text.color = new Color(0f, 0f, 0f, 0f);
             text.alignment = TextAlignmentOptions.TopLeft;
             text.verticalAlignment = VerticalAlignmentOptions.Top;
-            text.enableWordWrapping = false;
+            text.enableWordWrapping = WordWrap;
             text.margin = new Vector4(TextMarginLeft, TextMarginTop, TextMarginRight, 0f);
 
             if (_input.placeholder != null)
@@ -500,6 +797,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 }
             }
 
+            _input.restoreOriginalTextOnEscape = false;
             _input.onValueChanged.AddListener(HandleInputChanged);
 
             RectTransform viewport = _input.textViewport;
@@ -540,6 +838,8 @@ namespace Assets.Scripts.Vizzy.CodeUi
             hover.HoverColor = VsCodeTheme.ScrollbarHandleHover;
 
             _scrollbar = track.gameObject.AddComponent<Scrollbar>();
+            _scrollbar.navigation = new Navigation { mode = Navigation.Mode.None };
+            track.gameObject.AddComponent<ScrollbarInputFocus>().Input = _input;
             _scrollbar.handleRect = handle;
             _scrollbar.targetGraphic = handleImage;
             _scrollbar.direction = Scrollbar.Direction.TopToBottom;
@@ -589,6 +889,8 @@ namespace Assets.Scripts.Vizzy.CodeUi
             hover.HoverColor = VsCodeTheme.ScrollbarHandleHover;
 
             _horizontalScrollbar = track.gameObject.AddComponent<Scrollbar>();
+            _horizontalScrollbar.navigation = new Navigation { mode = Navigation.Mode.None };
+            track.gameObject.AddComponent<ScrollbarInputFocus>().Input = _input;
             _horizontalScrollbar.handleRect = handle;
             _horizontalScrollbar.targetGraphic = handleImage;
             _horizontalScrollbar.direction = Scrollbar.Direction.LeftToRight;
@@ -599,15 +901,15 @@ namespace Assets.Scripts.Vizzy.CodeUi
 
         private void OnHorizontalScroll(float value)
         {
-            if (_updatingHorizontalScrollbar || _input == null || _input.textComponent == null)
+            if (_input == null || _input.textComponent == null)
             {
                 return;
             }
 
+            PreserveScrollUntilCaretMoves();
             TMP_Text text = _input.textComponent;
-            float scrollable = GetHorizontalScrollable(text);
             Vector2 position = text.rectTransform.anchoredPosition;
-            position.x = -scrollable * Mathf.Clamp01(value);
+            position.x = -_horizontalScrollable * Mathf.Clamp01(value);
             text.rectTransform.anchoredPosition = position;
             AssignCaretPositioning();
         }
@@ -631,43 +933,29 @@ namespace Assets.Scripts.Vizzy.CodeUi
 
         private float GetHorizontalScrollable(TMP_Text text)
         {
-            if (text == null || _input == null || _input.textViewport == null)
+            if (WordWrap || text == null || _input == null || _input.textViewport == null)
             {
                 return 0f;
             }
 
-            int maxLineCharacters = 0;
-            int currentLineCharacters = 0;
-            string value = text.text ?? string.Empty;
-            for (int i = 0; i < value.Length; i++)
+            // TMP has already laid out the input. Its line ends include proportional
+            // glyphs, fallback fonts and trailing spaces. xAdvance is in text-local
+            // coordinates and already includes the left margin.
+            TMP_TextInfo info = text.textInfo;
+            float left = text.rectTransform.rect.xMin;
+            float right = left;
+            for (int i = 0; i < info.lineCount; i++)
             {
-                if (value[i] == '\n')
+                TMP_LineInfo line = info.lineInfo[i];
+                int last = line.lastCharacterIndex;
+                if (last >= 0 && last < info.characterCount)
                 {
-                    maxLineCharacters = Mathf.Max(maxLineCharacters, currentLineCharacters);
-                    currentLineCharacters = 0;
-                }
-                else
-                {
-                    currentLineCharacters++;
+                    right = Mathf.Max(right, Mathf.Max(line.maxAdvance, info.characterInfo[last].xAdvance));
                 }
             }
 
-            maxLineCharacters = Mathf.Max(maxLineCharacters, currentLineCharacters);
-            float viewportWidth = _input.textViewport.rect.width;
-            float estimated = maxLineCharacters * text.fontSize * 0.6f +
-                text.margin.x + text.margin.z;
-
-            // text.preferredWidth makes TMP lay out the whole document again, which is one
-            // of the most expensive calls available. When the longest line clearly fits the
-            // viewport there is nothing to scroll, so skip it; this runs on every keystroke.
-            if (estimated + text.fontSize <= viewportWidth)
-            {
-                return 0f;
-            }
-
-            float contentWidth = Mathf.Max(text.preferredWidth, estimated - text.margin.x - text.margin.z) +
-                text.margin.x + text.margin.z;
-            return Mathf.Max(0f, contentWidth - viewportWidth);
+            float contentWidth = right - left + text.margin.z + _input.caretWidth;
+            return Mathf.Max(0f, contentWidth - _input.textViewport.rect.width);
         }
 
         private void UpdateVerticalScrollbar(TMP_Text text)
@@ -687,9 +975,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
             float value = Mathf.Clamp01(text.rectTransform.anchoredPosition.y / scrollable);
             if (Mathf.Abs(_scrollbar.value - value) > 0.001f)
             {
-                _updatingVerticalScrollbar = true;
-                _scrollbar.value = value;
-                _updatingVerticalScrollbar = false;
+                _scrollbar.SetValueWithoutNotify(value);
             }
         }
 
@@ -708,50 +994,26 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 _horizontalScrollbar.gameObject.SetActive(needed);
             }
 
+            // The longest line can shrink without changing the document's line count.
+            Vector2 position = text.rectTransform.anchoredPosition;
+            float x = needed ? Mathf.Clamp(position.x, -scrollable, 0f) : 0f;
+            if (!Mathf.Approximately(position.x, x))
+            {
+                position.x = x;
+                text.rectTransform.anchoredPosition = position;
+                AssignCaretPositioning();
+            }
+
             if (!needed)
             {
-                Vector2 position = text.rectTransform.anchoredPosition;
-                if (!Mathf.Approximately(position.x, 0f))
-                {
-                    position.x = 0f;
-                    text.rectTransform.anchoredPosition = position;
-                    AssignCaretPositioning();
-                }
-
                 return;
             }
 
             float viewportWidth = _input.textViewport.rect.width;
             float contentWidth = viewportWidth + scrollable;
             float size = Mathf.Clamp(viewportWidth / contentWidth, 0.15f, 1f);
-            float value = Mathf.Clamp01(-text.rectTransform.anchoredPosition.x / scrollable);
-            if (!Mathf.Approximately(_horizontalScrollbar.size, size) ||
-                !Mathf.Approximately(_horizontalScrollbar.value, value))
-            {
-                _updatingHorizontalScrollbar = true;
-                _horizontalScrollbar.size = size;
-                _horizontalScrollbar.value = value;
-                _updatingHorizontalScrollbar = false;
-            }
-        }
-
-        private float GetScrollSensitivity()
-        {
-            // TMP_InputField interprets scrollSensitivity as "how many lines per
-            // wheel notch" (it divides by the visual line count), not as pixels.
-            try
-            {
-                ModSettings settings = ModSettings.Instance;
-                if (settings != null && settings.EditorScrollLines != null)
-                {
-                    return Mathf.Clamp(settings.EditorScrollLines.Value, 1f, 10f);
-                }
-            }
-            catch (Exception)
-            {
-            }
-
-            return 3f;
+            _horizontalScrollbar.size = size;
+            _horizontalScrollbar.SetValueWithoutNotify(-x / scrollable);
         }
 
         public void SetText(string value)
@@ -762,13 +1024,68 @@ namespace Assets.Scripts.Vizzy.CodeUi
             }
 
             _suppress = true;
-            _input.text = value ?? string.Empty;
+            _folding.Reset(value);
+            _input.text = _folding.Display;
+            _pendingCaret = -1;
+            _scrollCaretPosition = -1;
+            ApplyCaret(0);
             _suppress = false;
 
             _lastHighlighted = null;
             _lineCount = -1;
+            _lastCaret = -1;
             _pendingTextChange = false;
+            _searchMatches.Clear();
+            _displayMatches.Clear();
+            _searchCurrentIndex = -1;
+            _bracketOpen = -1;
+            _bracketClose = -1;
+            _bracketCaret = -1;
+            _bracketText = null;
             RefreshLayout(true);
+            _history.Reset();
+            _pendingBeforeSnapshot = null;
+            _pendingTypingLike = false;
+            _applyingHistory = false;
+            _lastKnownState = CaptureSnapshot();
+        }
+
+        public struct ViewState
+        {
+            public int Anchor;
+            public int Focus;
+            public Vector2 Scroll;
+            public int[] Folds;
+        }
+
+        public ViewState CaptureView()
+        {
+            return new ViewState
+            {
+                Anchor = SelectionAnchor,
+                Focus = SelectionFocus,
+                Folds = _folding.Capture(),
+                Scroll = _input.textComponent.rectTransform.anchoredPosition
+            };
+        }
+
+        public void RestoreView(ViewState view)
+        {
+            if (view.Folds != null || _folding.HasFolds)
+            {
+                _folding.Reset(Text, view.Folds);
+                ApplyProjection(view.Anchor, view.Focus);
+            }
+            SelectRange(view.Anchor, view.Focus);
+            TMP_Text text = _input.textComponent;
+            float maxY = Mathf.Max(0f, text.preferredHeight - _input.textViewport.rect.height);
+            text.rectTransform.anchoredPosition = new Vector2(
+                Mathf.Clamp(view.Scroll.x, -_horizontalScrollable, 0f),
+                Mathf.Clamp(view.Scroll.y, 0f, maxY));
+            PreserveScrollUntilCaretMoves();
+            AssignCaretPositioning();
+            SyncLayers();
+            _lastKnownState = CaptureSnapshot();
         }
 
         public void RefreshLayout(bool resetScroll)
@@ -819,17 +1136,18 @@ namespace Assets.Scripts.Vizzy.CodeUi
             {
                 // 0 is the top for a top-to-bottom scrollbar. Setting 1 here used to make
                 // TMP scroll the text to the bottom of the file.
-                _updatingVerticalScrollbar = true;
-                _scrollbar.value = 0f;
-                _updatingVerticalScrollbar = false;
+                _scrollbar.SetValueWithoutNotify(0f);
             }
 
+            _syntaxAppliedVersion = -1;
+            _lineTopsVersion = -1;
+            _lastCaret = -1;
             EnsureLineMetrics(text);
             EnsureSyntaxPool();
-            UpdateHighlight(Text);
-            SyncLayers();
+            UpdateHighlight(_input.text);
             _horizontalScrollable = GetHorizontalScrollable(text);
             UpdateHorizontalScrollbar(text);
+            SyncLayers();
 
             if (_scrollbar != null)
             {
@@ -852,9 +1170,12 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
+            int anchor = SelectionAnchor;
+            int focus = SelectionFocus;
+            bool hasSelection = anchor != focus;
             int caret = _pendingCaret >= 0 && Time.frameCount - _pendingCaretFrame <= 2
                 ? _pendingCaret
-                : _input.caretPosition;
+                : CaretPosition;
             _pendingCaret = -1;
             if (EventSystem.current != null)
             {
@@ -862,9 +1183,14 @@ namespace Assets.Scripts.Vizzy.CodeUi
             }
 
             _input.ActivateInputField();
-            _input.caretPosition = Mathf.Clamp(caret, 0, _input.text.Length);
-            _input.selectionAnchorPosition = _input.caretPosition;
-            _input.selectionFocusPosition = _input.caretPosition;
+            if (hasSelection)
+            {
+                SelectRange(anchor, focus);
+            }
+            else
+            {
+                ApplyCaret(caret);
+            }
         }
 
         public void GetLineColumn(out int line, out int column)
@@ -881,8 +1207,8 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
-            string text = _input.text;
-            int caret = Mathf.Clamp(_input.caretPosition, 0, text.Length);
+            string text = Text;
+            int caret = Mathf.Clamp(CaretPosition, 0, text.Length);
             if (_lineStarts.Count == 0)
             {
                 RebuildLineStarts(text);
@@ -893,10 +1219,382 @@ namespace Assets.Scripts.Vizzy.CodeUi
             column = caret - _lineStarts[lineIndex] + 1;
         }
 
+        public string GetSelectedText()
+        {
+            if (_input == null)
+            {
+                return string.Empty;
+            }
+
+            string text = Text;
+            int anchor = Mathf.Clamp(SelectionAnchor, 0, text.Length);
+            int focus = Mathf.Clamp(SelectionFocus, 0, text.Length);
+            int start = Mathf.Min(anchor, focus);
+            int end = Mathf.Max(anchor, focus);
+            return end > start ? text.Substring(start, end - start) : string.Empty;
+        }
+
+        public string GetWordAtCaret()
+        {
+            if (_input == null)
+            {
+                return string.Empty;
+            }
+
+            string text = Text;
+            int caret = Mathf.Clamp(CaretPosition, 0, text.Length);
+            int start = caret;
+            int end = caret;
+            while (start > 0 && IsWordChar(text[start - 1]))
+            {
+                start--;
+            }
+
+            while (end < text.Length && IsWordChar(text[end]))
+            {
+                end++;
+            }
+
+            return end > start ? text.Substring(start, end - start) : string.Empty;
+        }
+
+        public int GetIndexForLineColumn(int lineNumber, int column)
+        {
+            if (_input == null)
+            {
+                return 0;
+            }
+
+            FlushPendingTextChange();
+            string text = Text;
+            if (_lineStarts.Count == 0)
+            {
+                RebuildLineStarts(text);
+            }
+
+            if (_lineStarts.Count == 0)
+            {
+                return 0;
+            }
+
+            int line = Mathf.Clamp(lineNumber - 1, 0, _lineStarts.Count - 1);
+            int start = Mathf.Clamp(_lineStarts[line], 0, text.Length);
+            int end = line + 1 < _lineStarts.Count
+                ? Mathf.Clamp(_lineStarts[line + 1], start, text.Length)
+                : text.Length;
+            if (end > start && text[end - 1] == '\n')
+            {
+                end--;
+            }
+
+            int offset = Mathf.Max(0, column - 1);
+            return Mathf.Clamp(start + offset, start, end);
+        }
+
+        /// <summary>
+        /// Moves the caret to a character index, scrolls it into view and focuses the
+        /// editor. Used by the Problems panel's clickable errors.
+        /// </summary>
+        public void JumpToPosition(int index)
+        {
+            RevealRange(index, index);
+        }
+
+        /// <summary>
+        /// Selects a range (anchor/focus), scrolls it into view and focuses the editor.
+        /// </summary>
+        public void RevealRange(int anchor, int focus)
+        {
+            if (_input == null)
+            {
+                return;
+            }
+
+            FlushPendingTextChange();
+            string text = Text;
+            anchor = Mathf.Clamp(anchor, 0, text.Length);
+            focus = Mathf.Clamp(focus, 0, text.Length);
+            if (_lineStarts.Count == 0)
+            {
+                RebuildLineStarts(text);
+            }
+
+            int target = Mathf.Min(anchor, focus);
+            RevealHidden(target, Mathf.Max(anchor, focus));
+            int display = _folding.ToDisplay(target);
+            EnsureLineVisible(RowAt(display));
+            EnsureCharacterVisible(display);
+            _scrollCaretMoved = true;
+            ClearTmpCaretAdjustmentFlags(_input);
+            SelectRange(anchor, focus);
+            Focus();
+        }
+
+        /// <summary>
+        /// Scrolls a character into view without changing the caret or focusing the editor.
+        /// Used by the find bar while its input field keeps keyboard focus.
+        /// </summary>
+        public void ScrollToIndex(int index)
+        {
+            if (_input == null)
+            {
+                return;
+            }
+
+            FlushPendingTextChange();
+            string text = Text;
+            index = Mathf.Clamp(index, 0, text.Length);
+            if (_lineStarts.Count == 0)
+            {
+                RebuildLineStarts(text);
+            }
+
+            RevealHidden(index, index);
+            int display = _folding.ToDisplay(index);
+            EnsureLineVisible(RowAt(display));
+            EnsureCharacterVisible(display);
+            PreserveScrollUntilCaretMoves();
+        }
+
+        /// <summary>
+        /// Updates the highlight ranges used by the find bar. Bumps the syntax version so
+        /// the visible syntax lines are rebuilt with &lt;mark&gt; spans.
+        /// </summary>
+        public void SetSearchHighlights(IList<TextMatch> matches, int currentIndex)
+        {
+            int count = matches == null ? 0 : matches.Count;
+            bool same = count == _searchMatches.Count && currentIndex == _searchCurrentIndex;
+            if (same)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    if (_searchMatches[i].Start != matches[i].Start ||
+                        _searchMatches[i].Length != matches[i].Length)
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+            }
+
+            if (same)
+            {
+                return;
+            }
+
+            _searchMatches.Clear();
+            _displayMatches.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                _searchMatches.Add(matches[i]);
+            }
+
+            RemapMatches();
+            _searchCurrentIndex = count > 0
+                ? Mathf.Clamp(currentIndex, 0, count - 1)
+                : -1;
+            _syntaxVersion++;
+            UpdateVisibleSyntaxLines();
+        }
+
+        private static bool IsWordChar(char c)
+        {
+            return char.IsLetterOrDigit(c) || c == '_';
+        }
+
+        private void EnsureLineVisible(int line)
+        {
+            TMP_Text source = _input == null ? null : _input.textComponent;
+            if (source == null || _input.textViewport == null)
+            {
+                return;
+            }
+
+            EnsureLineMetrics(source);
+            if (_lineTopsCount <= 0)
+            {
+                return;
+            }
+
+            line = Mathf.Clamp(line, 0, _lineTopsCount - 1);
+            float viewportHeight = _input.textViewport.rect.height;
+            if (viewportHeight <= 1f)
+            {
+                return;
+            }
+
+            float marginTop = source.margin.y;
+            float top = marginTop + (line < _lineTops.Count ? _lineTops[line] : 0f);
+            float bottom = marginTop + (line + 1 < _lineTops.Count
+                ? _lineTops[line + 1]
+                : top + GetLineHeight(source));
+            float scroll = Mathf.Max(0f, source.rectTransform.anchoredPosition.y);
+            float scrollable = Mathf.Max(0f, source.preferredHeight - viewportHeight);
+            float target = scroll;
+            const float padding = 6f;
+            if (top - padding < scroll)
+            {
+                target = top - padding;
+            }
+            else if (bottom + padding > scroll + viewportHeight)
+            {
+                target = bottom + padding - viewportHeight;
+            }
+
+            target = Mathf.Clamp(target, 0f, scrollable);
+            if (Mathf.Abs(target - scroll) <= 0.5f)
+            {
+                return;
+            }
+
+            Vector2 position = source.rectTransform.anchoredPosition;
+            position.y = target;
+            source.rectTransform.anchoredPosition = position;
+            AssignCaretPositioning();
+            if (_scrollbar != null)
+            {
+                _scrollbar.SetValueWithoutNotify(scrollable > 0.5f ? Mathf.Clamp01(target / scrollable) : 0f);
+            }
+
+            if (ScrollPositionField != null)
+            {
+                try
+                {
+                    ScrollPositionField.SetValue(
+                        _input,
+                        scrollable > 0.5f ? Mathf.Clamp01(target / scrollable) : 0f);
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
+
+        private void EnsureCharacterVisible(int index)
+        {
+            TMP_Text source = _input == null ? null : _input.textComponent;
+            if (WordWrap || source == null || _input.textViewport == null || source.textInfo == null)
+            {
+                return;
+            }
+
+            TMP_TextInfo info = source.textInfo;
+            if (info.characterCount <= 0)
+            {
+                return;
+            }
+
+            string text = _input.text ?? string.Empty;
+            index = Mathf.Clamp(index, 0, text.Length);
+            int charIndex = -1;
+            for (int i = 0; i < info.characterCount; i++)
+            {
+                TMP_CharacterInfo candidate = info.characterInfo[i];
+                int length = Mathf.Max(1, candidate.stringLength);
+                if (index >= candidate.index && index < candidate.index + length)
+                {
+                    charIndex = i;
+                    break;
+                }
+            }
+
+            if (charIndex < 0 && index >= text.Length)
+            {
+                charIndex = info.characterCount - 1;
+            }
+
+            if (charIndex < 0)
+            {
+                return;
+            }
+
+            // Spaces, newline characters and TMP's end-of-input marker have no
+            // visible quad. Use their caret positions when navigating a long line.
+            TMP_CharacterInfo character = info.characterInfo[charIndex];
+            RectTransform textRect = source.rectTransform;
+            Rect viewportRect = _input.textViewport.rect;
+            float left = textRect.localPosition.x + character.origin;
+            float right = textRect.localPosition.x + character.xAdvance;
+            float leftLimit = viewportRect.xMin + source.margin.x;
+            float rightLimit = viewportRect.xMax - source.margin.z - _input.caretWidth;
+            float deltaX = 0f;
+            if (left < leftLimit || right - left > rightLimit - leftLimit)
+            {
+                deltaX = leftLimit - left;
+            }
+            else if (right > rightLimit)
+            {
+                deltaX = rightLimit - right;
+            }
+
+            if (Mathf.Abs(deltaX) <= 0.5f)
+            {
+                return;
+            }
+
+            Vector2 position = textRect.anchoredPosition;
+            float newX = Mathf.Clamp(position.x + deltaX, -_horizontalScrollable, 0f);
+            if (Mathf.Abs(newX - position.x) <= 0.5f)
+            {
+                return;
+            }
+
+            position.x = newX;
+            textRect.anchoredPosition = position;
+            AssignCaretPositioning();
+            UpdateHorizontalScrollbar(source);
+        }
+
+        private void UpdateBracketHighlight()
+        {
+            if (!_highlightBrackets || _input == null)
+            {
+                return;
+            }
+
+            string code = _input.text ?? string.Empty;
+            int caret = Mathf.Clamp(_input.caretPosition, 0, code.Length);
+            if (caret == _bracketCaret && ReferenceEquals(_bracketText, code))
+            {
+                return;
+            }
+
+            _bracketCaret = caret;
+            _bracketText = code;
+            int open;
+            int close;
+            if (!CodeBracketMatcher.TryFindMatchingPair(code, caret, out open, out close))
+            {
+                open = -1;
+                close = -1;
+            }
+
+            if (open == _bracketOpen && close == _bracketClose)
+            {
+                return;
+            }
+
+            _bracketOpen = open;
+            _bracketClose = close;
+            _syntaxVersion++;
+            UpdateVisibleSyntaxLines();
+        }
+
         private void RebuildLineStarts(string code)
         {
-            _lineStarts.Clear();
-            _lineStarts.Add(0);
+            BuildStarts(_lineStarts, code);
+            if (_folding.HasFolds) BuildStarts(_displayStarts, _input.text);
+            else
+            {
+                _displayStarts.Clear();
+                _displayStarts.AddRange(_lineStarts);
+            }
+        }
+
+        private static void BuildStarts(List<int> starts, string code)
+        {
+            starts.Clear();
+            starts.Add(0);
             if (string.IsNullOrEmpty(code))
             {
                 return;
@@ -906,7 +1604,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
             {
                 if (code[i] == '\n')
                 {
-                    _lineStarts.Add(i + 1);
+                    starts.Add(i + 1);
                 }
             }
         }
@@ -939,8 +1637,8 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return string.Empty;
             }
 
-            string text = _input.text ?? string.Empty;
-            int caret = Mathf.Clamp(_input.caretPosition, 0, text.Length);
+            string text = Text;
+            int caret = Mathf.Clamp(CaretPosition, 0, text.Length);
             start = caret;
 
             while (start > 0)
@@ -957,6 +1655,163 @@ namespace Assets.Scripts.Vizzy.CodeUi
             return text.Substring(start, caret - start);
         }
 
+        private void CaptureBeforeTmpEdit(bool typingLike)
+        {
+            if (_applyingHistory || _suppress)
+            {
+                return;
+            }
+
+            if (!_pendingBeforeSnapshot.HasValue)
+            {
+                _pendingBeforeSnapshot = CaptureSnapshot();
+                _pendingTypingLike = typingLike;
+            }
+            else if (!typingLike)
+            {
+                _pendingTypingLike = false;
+            }
+        }
+
+        private UndoSnapshot CaptureSnapshot()
+        {
+            if (_input == null)
+            {
+                return new UndoSnapshot(string.Empty, 0, 0);
+            }
+
+            string text = Text;
+            int anchor = Mathf.Clamp(SelectionAnchor, 0, text.Length);
+            int focus = Mathf.Clamp(SelectionFocus, 0, text.Length);
+            return new UndoSnapshot(text, anchor, focus);
+        }
+
+        private UndoSnapshot ConsumeBeforeSnapshot(bool fallbackTypingLike, out bool typingLike)
+        {
+            if (_pendingBeforeSnapshot.HasValue)
+            {
+                UndoSnapshot before = _pendingBeforeSnapshot.Value;
+                typingLike = _pendingTypingLike;
+                _pendingBeforeSnapshot = null;
+                _pendingTypingLike = false;
+                return before;
+            }
+
+            typingLike = fallbackTypingLike;
+            return _lastKnownState;
+        }
+
+        private void RecordHistory(UndoSnapshot before, bool typingLike)
+        {
+            if (_applyingHistory)
+            {
+                return;
+            }
+
+            UndoSnapshot after = CaptureSnapshot();
+            _history.Record(before, after, typingLike, Time.unscaledTime);
+            _lastKnownState = after;
+            _pendingBeforeSnapshot = null;
+            _pendingTypingLike = false;
+        }
+
+        public void Undo()
+        {
+            ApplyHistoryStep(true);
+        }
+
+        public void Redo()
+        {
+            ApplyHistoryStep(false);
+        }
+
+        public UndoHistoryState CaptureUndoState()
+        {
+            FlushPendingTextChange();
+            return _history.CaptureState();
+        }
+
+        public void RestoreUndoState(UndoHistoryState state)
+        {
+            _history.RestoreState(state);
+            _pendingBeforeSnapshot = null;
+            _pendingTypingLike = false;
+            _lastKnownState = CaptureSnapshot();
+        }
+
+        private void ApplyHistoryStep(bool undo)
+        {
+            if (_input == null || _applyingHistory)
+            {
+                return;
+            }
+
+            FlushPendingTextChange();
+            UndoSnapshot current = CaptureSnapshot();
+            UndoSnapshot target;
+            bool changed = undo
+                ? _history.TryUndo(current, out target)
+                : _history.TryRedo(current, out target);
+            if (!changed)
+            {
+                return;
+            }
+
+            _applyingHistory = true;
+            try
+            {
+                _pendingBeforeSnapshot = null;
+                _pendingTypingLike = false;
+                RestoreSnapshot(target);
+            }
+            finally
+            {
+                _applyingHistory = false;
+            }
+
+            _lastKnownState = target;
+        }
+
+        private void RestoreSnapshot(UndoSnapshot snapshot)
+        {
+            if (_input == null)
+            {
+                return;
+            }
+
+            string text = snapshot.Text ?? string.Empty;
+            int anchor = Mathf.Clamp(snapshot.Anchor, 0, text.Length);
+            int focus = Mathf.Clamp(snapshot.Focus, 0, text.Length);
+            _suppress = true;
+            try
+            {
+                _folding.SetSource(text);
+                _input.text = _folding.Display;
+            }
+            finally
+            {
+                _suppress = false;
+            }
+
+            _lastHighlighted = null;
+            _lineCount = -1;
+            _lastCaret = -1;
+            _pendingTextChange = false;
+            _pendingCaret = -1;
+            _searchMatches.Clear();
+            _displayMatches.Clear();
+            _searchCurrentIndex = -1;
+            _bracketOpen = -1;
+            _bracketClose = -1;
+            _bracketCaret = -1;
+            _bracketText = null;
+            // The undo itself moved the caret/selection; allow TMP to reveal it again.
+            _scrollCaretMoved = true;
+            RefreshLayout(false);
+            SelectRange(anchor, focus);
+            RaiseTextChanged();
+        }
+
         public void ReplaceRange(int start, int end, string insert, bool notifyChange)
         {
             if (_input == null)
@@ -964,12 +1819,16 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
-            string text = _input.text ?? string.Empty;
+            UndoSnapshot before = _pendingBeforeSnapshot ?? CaptureSnapshot();
+            _pendingBeforeSnapshot = null;
+            _pendingTypingLike = false;
+            string text = Text;
             start = Mathf.Clamp(start, 0, text.Length);
             end = Mathf.Clamp(end, start, text.Length);
 
             string updated = text.Substring(0, start) + (insert ?? string.Empty) + text.Substring(end);
             ApplyTextAndCaret(updated, start + (insert == null ? 0 : insert.Length));
+            RecordHistory(before, false);
 
             if (notifyChange)
             {
@@ -984,13 +1843,13 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
-            int anchor = _input.selectionAnchorPosition;
-            int focus = _input.selectionFocusPosition;
+            int anchor = SelectionAnchor;
+            int focus = SelectionFocus;
             int start = Mathf.Min(anchor, focus);
             int end = Mathf.Max(anchor, focus);
             if (start == end)
             {
-                start = _input.caretPosition;
+                start = CaretPosition;
                 end = start;
             }
 
@@ -1022,13 +1881,13 @@ namespace Assets.Scripts.Vizzy.CodeUi
             }
 
             string normalized = NormalizePastedText(text);
-            int anchor = _input.selectionAnchorPosition;
-            int focus = _input.selectionFocusPosition;
+            int anchor = SelectionAnchor;
+            int focus = SelectionFocus;
             int start = Mathf.Min(anchor, focus);
             int end = Mathf.Max(anchor, focus);
             if (start == end)
             {
-                start = _input.caretPosition;
+                start = CaretPosition;
                 end = start;
             }
 
@@ -1081,21 +1940,96 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
-            int position = Mathf.Clamp(index, 0, _input.text.Length);
+            int position = Mathf.Clamp(index, 0, Text.Length);
+            // This call is an explicit move (line number click, auto-pair); it must win
+            // over any pending caret remembered by a preceding replace.
+            _pendingCaret = -1;
+            ApplyCaret(position);
+            Focus();
+        }
+
+        /// <summary>
+        /// Moves the caret/selection without focusing the input. Used after whole-document
+        /// replace so the find/replace input keeps keyboard focus.
+        /// </summary>
+        public void SetCaretSilently(int index)
+        {
+            if (_input == null)
+            {
+                return;
+            }
+
+            string text = Text;
+            index = Mathf.Clamp(index, 0, text.Length);
+            ApplyCaret(index);
+            _pendingCaret = -1;
+            _input.ForceLabelUpdate();
+        }
+
+        /// <summary>
+        /// Sets both TMP position systems (caret and string positions). Assigning only
+        /// caretPosition leaves the input field's string positions stale until the next
+        /// canvas rebuild, so a following TMP edit (or a stale dirty flag) can insert at
+        /// the old index, splitting the freshly inserted text.
+        /// </summary>
+        private void ApplyCaret(int position)
+        {
+            if (_input == null)
+            {
+                return;
+            }
+
+            string text = Text;
+            position = _folding.ToDisplay(Mathf.Clamp(position, 0, text.Length));
             _input.caretPosition = position;
             _input.selectionAnchorPosition = position;
             _input.selectionFocusPosition = position;
-            Focus();
+            _input.stringPosition = position;
+            _input.selectionStringAnchorPosition = position;
+            _input.selectionStringFocusPosition = position;
+        }
+
+        /// <summary>
+        /// Selects a range (anchor/focus) and keeps both TMP position systems in sync.
+        /// Used by line-comment toggling so the selected lines remain selected.
+        /// </summary>
+        public void SelectRange(int anchor, int focus)
+        {
+            if (_input == null)
+            {
+                return;
+            }
+
+            SetSelection(anchor, focus);
+            if (EventSystem.current != null)
+            {
+                EventSystem.current.SetSelectedGameObject(_input.gameObject);
+            }
+
+            _input.ActivateInputField();
+        }
+
+        private void SetSelection(int anchor, int focus)
+        {
+            anchor = _folding.ToDisplay(Mathf.Clamp(anchor, 0, Text.Length));
+            focus = _folding.ToDisplay(Mathf.Clamp(focus, 0, Text.Length));
+            _pendingCaret = -1;
+            _input.caretPosition = focus;
+            _input.selectionAnchorPosition = anchor;
+            _input.selectionFocusPosition = focus;
+            _input.stringPosition = focus;
+            _input.selectionStringAnchorPosition = anchor;
+            _input.selectionStringFocusPosition = focus;
+            _input.ForceLabelUpdate();
         }
 
         private void ApplyTextAndCaret(string text, int caret)
         {
             _suppress = true;
-            _input.text = text;
+            _folding.SetSource(text);
+            _input.text = _folding.Display;
+            ApplyCaret(caret);
             caret = Mathf.Clamp(caret, 0, text.Length);
-            _input.caretPosition = caret;
-            _input.selectionAnchorPosition = caret;
-            _input.selectionFocusPosition = caret;
             _pendingCaret = caret;
             _pendingCaretFrame = Time.frameCount;
             _suppress = false;
@@ -1127,9 +2061,18 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return;
             }
 
+            int editEnd = _folding.EditDisplay(value ?? string.Empty, _pendingBeforeSnapshot);
+            UndoSnapshot before = ConsumeBeforeSnapshot(!IsControlShortcutHeld(), out bool typingLike);
+            if (_folding.Display != value)
+            {
+                // Editing a brace can expand a fold during a native TMP edit.
+                _input.SetTextWithoutNotify(_folding.Display);
+                ApplyCaret(editEnd);
+            }
+            value = Text;
             if (!string.IsNullOrEmpty(value) && value.IndexOf('\t') >= 0)
             {
-                int caret = _input.caretPosition;
+                int caret = CaretPosition;
                 StringBuilder builder = new StringBuilder(value.Length + 8);
                 int newCaret = 0;
                 for (int i = 0; i < value.Length; i++)
@@ -1156,6 +2099,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 }
 
                 ApplyTextAndCaret(builder.ToString(), newCaret);
+                RecordHistory(before, typingLike);
                 RaiseTextChanged();
                 return;
             }
@@ -1165,6 +2109,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
             // inserts a paste character by character and calls onValueChanged for every
             // character, so doing the work here made a 1000-line paste quadratic: the
             // whole file was re-highlighted and re-measured a few thousand times.
+            RecordHistory(before, typingLike);
             _pendingTextChange = true;
         }
 
@@ -1187,8 +2132,8 @@ namespace Assets.Scripts.Vizzy.CodeUi
             // A normal keystroke inside a line does not change the text height, so the
             // layout (margin, rect height, line numbers) can be left alone. Rebuilding the
             // whole TMP mesh on every key is what made long expressions feel laggy.
-            RebuildLineStarts(value);
-            if (_lineStarts.Count == _lineCount)
+            RebuildLineStarts(Text);
+            if (!WordWrap && !_folding.HasFolds && _lineStarts.Count == _lineCount)
             {
                 UpdateHighlight(value);
                 if (_input.textComponent != null)
@@ -1227,6 +2172,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
             TMP_TextInfo info = text == null ? null : text.textInfo;
             int count = info != null && info.lineCount > 0 ? info.lineCount : 1;
             _lineCount = count;
+            RebuildRows(info, count);
 
             while (_lineTops.Count < count + 1)
             {
@@ -1323,7 +2269,10 @@ namespace Assets.Scripts.Vizzy.CodeUi
                     label.lineSpacing = source.lineSpacing;
                 }
 
-                string number = (line + 1).ToString();
+                int logical = _rowLines[line];
+                bool continuation = line != _firstRows[logical];
+                int sourceLine = LineIndexAt(_folding.ToSource(_rowStarts[line]));
+                string number = continuation ? string.Empty : (sourceLine + 1).ToString();
                 if (label.text != number)
                 {
                     label.text = number;
@@ -1340,7 +2289,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                     rect.anchoredPosition = position;
                 }
 
-                Vector2 size = new Vector2(GutterWidth - 10f, Mathf.Max(1f, bottom - top));
+                Vector2 size = new Vector2(GutterWidth - 22f, Mathf.Max(1f, bottom - top));
                 if (rect.sizeDelta != size)
                 {
                     rect.sizeDelta = size;
@@ -1351,6 +2300,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                     label.gameObject.SetActive(true);
                 }
 
+                UpdateFoldButton(used, continuation ? -1 : sourceLine, rect);
                 used++;
             }
 
@@ -1360,6 +2310,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 if (label != null && label.gameObject.activeSelf)
                 {
                     label.gameObject.SetActive(false);
+                    _foldButtons[i].Icon.gameObject.SetActive(false);
                 }
             }
         }
@@ -1390,11 +2341,21 @@ namespace Assets.Scripts.Vizzy.CodeUi
 
             if (_input != null && _input.textViewport != null)
             {
+                if (_scrollCaretPosition >= 0 && !_scrollCaretMoved &&
+                    _input.caretPosition != _scrollCaretPosition)
+                {
+                    _scrollCaretMoved = true;
+                }
+
                 float viewportHeight = _input.textViewport.rect.height;
-                if (viewportHeight > 1f && Mathf.Abs(viewportHeight - _lastViewportHeight) > 0.5f)
+                float viewportWidth = _input.textViewport.rect.width;
+                if (viewportHeight > 1f && viewportWidth > 1f &&
+                    (Mathf.Abs(viewportHeight - _lastViewportHeight) > 0.5f ||
+                     Mathf.Abs(viewportWidth - _lastViewportWidth) > 0.5f))
                 {
                     _lastViewportHeight = viewportHeight;
-                    // Keep the current scroll position when only the viewport height
+                    _lastViewportWidth = viewportWidth;
+                    // Keep the current scroll position when only the viewport size
                     // changed (opening the dialog, resizing); resetting it scrolled the
                     // text away from the line being edited.
                     RefreshLayout(false);
@@ -1407,6 +2368,22 @@ namespace Assets.Scripts.Vizzy.CodeUi
 
             EnsureCaretOnTop();
             SyncCaretTransform();
+            UpdateBracketHighlight();
+
+            // A captured "before" snapshot that was never consumed means the key did not
+            // actually change the text (for example Backspace at position 0). Drop it so
+            // it cannot leak into the next edit, and keep the fallback snapshot current
+            // for any text change that arrives through an unpatched path.
+            if (_pendingBeforeSnapshot.HasValue)
+            {
+                _pendingBeforeSnapshot = null;
+                _pendingTypingLike = false;
+            }
+
+            if (!_pendingTextChange && !_applyingHistory && _input != null)
+            {
+                _lastKnownState = CaptureSnapshot();
+            }
         }
 
         /// <summary>
@@ -1449,7 +2426,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
 
         private void UpdateCaretVisuals()
         {
-            if (_input == null || _input.textComponent == null)
+            if (_currentLine == null || _input == null || _input.textComponent == null)
             {
                 return;
             }
@@ -1460,7 +2437,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 _lastCaret = caret;
                 string text = _input.text ?? string.Empty;
                 int caretIndex = Mathf.Clamp(caret, 0, text.Length);
-                _lastLine = _lineStarts.Count > 0 ? LineIndexAt(caretIndex) : 0;
+                _lastLine = RowAt(caretIndex);
             }
 
             TMP_Text source = _input.textComponent;
@@ -1565,7 +2542,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                     TextAlignmentOptions.TopLeft,
                     false);
                 line.richText = true;
-                line.enableWordWrapping = false;
+                line.enableWordWrapping = WordWrap;
                 line.overflowMode = TextOverflowModes.Overflow;
                 line.raycastTarget = false;
                 line.lineSpacing = _syntaxLineSpacing;
@@ -1638,8 +2615,10 @@ namespace Assets.Scripts.Vizzy.CodeUi
             first = Mathf.Clamp(first, 0, totalLines - 1);
             last = Mathf.Clamp(last, first, totalLines - 1);
 
-            int firstLineIndex = first;
-            int lineCount = last - first + 1;
+            int firstLineIndex = _rowLines[first];
+            int lineCount = _rowLines[last] - firstLineIndex + 1;
+            string code = _input.text ?? string.Empty;
+            bool hasDecorations = _displayMatches.Count > 0 || _bracketOpen >= 0;
             for (int i = 0; i < lineCount; i++)
             {
                 int sourceLine = firstLineIndex + i;
@@ -1648,13 +2627,38 @@ namespace Assets.Scripts.Vizzy.CodeUi
                     ? _highlightedLines[sourceLine]
                     : string.Empty;
 
+                if (hasDecorations && sourceLine < _displayStarts.Count)
+                {
+                    int lineStart = _displayStarts[sourceLine];
+                    int lineEnd = sourceLine + 1 < _displayStarts.Count
+                        ? _displayStarts[sourceLine + 1]
+                        : code.Length;
+                    lineEnd = Mathf.Min(lineEnd, code.Length);
+                    if (lineEnd > lineStart && code[lineEnd - 1] == '\n')
+                    {
+                        lineEnd--;
+                    }
+
+                    string plainLine = lineEnd >= lineStart
+                        ? code.Substring(lineStart, lineEnd - lineStart)
+                        : string.Empty;
+                    highlightedText = CodeEditorDecorations.DecorateLine(
+                        highlightedText,
+                        plainLine,
+                        lineStart,
+                        _displayMatches,
+                        _searchCurrentIndex,
+                        _bracketOpen,
+                        _bracketClose);
+                }
+
                 if (line.text != highlightedText)
                 {
                     line.text = highlightedText;
                 }
 
                 RectTransform rect = line.rectTransform;
-                float y = -(marginTop + _lineTops[sourceLine]);
+                float y = -(marginTop + _lineTops[_firstRows[sourceLine]]);
                 if (!Mathf.Approximately(rect.anchoredPosition.y, y))
                 {
                     rect.anchoredPosition = new Vector2(0f, y);
@@ -1746,13 +2750,35 @@ namespace Assets.Scripts.Vizzy.CodeUi
             RectTransform textRect = input.textComponent.rectTransform;
             Rect viewportRect = input.textViewport.rect;
 
-            float top = caretPosition.y + textRect.localPosition.y;
-            float bottom = top - height;
+            // TMP passes the descender (the bottom of the caret) as startPosition.
+            float bottom = caretPosition.y + textRect.localPosition.y;
+            float top = bottom + height;
             float left = caretPosition.x + textRect.localPosition.x;
 
             bool vertical = top <= viewportRect.yMax + 0.5f && bottom >= viewportRect.yMin - 0.5f;
-            bool horizontal = left >= viewportRect.xMin - 0.5f && left <= viewportRect.xMax + 0.5f;
+            bool horizontal = left >= viewportRect.xMin - 0.5f &&
+                              left + input.caretWidth <= viewportRect.xMax + 0.5f;
             return vertical && horizontal;
+        }
+    }
+
+    /// <summary>
+    /// Corrects TMP's click mapping when the user clicks in the empty area after a line.
+    /// TMP's double-click fallback otherwise selects the last character of the line, so
+    /// typing immediately after clicking replaced that character instead of appending.
+    /// </summary>
+    [HarmonyPatch(typeof(TMP_InputField), "OnPointerDown")]
+    internal static class TmpInputFieldPointerDownPatch
+    {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return AccessTools.Method(typeof(TMP_InputField), "OnPointerDown") != null;
+        }
+
+        private static void Postfix(TMP_InputField __instance, PointerEventData eventData)
+        {
+            CodeEditorControl.HandlePointerDownClick(__instance, eventData);
         }
     }
 
@@ -1771,7 +2797,15 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return true;
             }
 
-            return !CodeEditorControl.TryHandleKey(__instance, evt);
+            bool handled = CodeEditorControl.TryHandleKey(__instance, evt);
+            if (!handled)
+            {
+                // TMP will process Backspace/Delete/Ctrl+X itself; remember the text
+                // and selection before it mutates the field so the change can be undone.
+                CodeEditorControl.CaptureBeforeKey(__instance, evt);
+            }
+
+            return !handled;
         }
     }
 
@@ -1785,7 +2819,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 return true;
             }
 
-            CodeEditorControl.HandleWheelScroll(__instance, eventData.scrollDelta.y);
+            CodeEditorControl.HandleWheelScroll(__instance, eventData.scrollDelta);
             return false;
         }
     }
@@ -1807,10 +2841,12 @@ namespace Assets.Scripts.Vizzy.CodeUi
         {
             return AccessTools.Method(
                 typeof(TMP_InputField),
-                "AdjustRectTransformRelativeToViewport") != null;
+                "AdjustRectTransformRelativeToViewport",
+                new[] { typeof(Vector2), typeof(float), typeof(bool) }) != null;
         }
 
-        private static bool Prefix(TMP_InputField __instance, Vector2 startPosition, float height)
+        private static bool Prefix(
+            TMP_InputField __instance, Vector2 startPosition, float height, ref bool isCharVisible)
         {
             if (!CodeEditorControl.IsCodeInput(__instance))
             {
@@ -1819,12 +2855,24 @@ namespace Assets.Scripts.Vizzy.CodeUi
 
             // Placing the caret with the mouse must not scroll the text; the editor owns
             // the scroll position and keeps the caret RectTransform glued to the text.
-            if (CodeEditorControl.IsPointerClickFrame())
+            // Whenever TMP's adjustment is skipped, consume its one-shot flags so a later
+            // user scroll cannot trigger a deferred snap back to the caret.
+            bool skipAdjustment = CodeEditorControl.IsPointerClickFrame() ||
+                                  CodeEditorControl.ShouldSuppressTmpCaretAdjustment(__instance) ||
+                                  CodeEditorControl.IsCaretRectangleVisible(
+                                      __instance,
+                                      startPosition,
+                                      height);
+            if (skipAdjustment)
             {
+                CodeEditorControl.ClearTmpCaretAdjustmentFlags(__instance);
                 return false;
             }
 
-            return !CodeEditorControl.IsCaretRectangleVisible(__instance, startPosition, height);
+            // TMP otherwise refuses to scroll right on whitespace, leaving the
+            // caret outside the viewport after End or an indentation edit.
+            isCharVisible = true;
+            return true;
         }
     }
 
@@ -1858,6 +2906,66 @@ namespace Assets.Scripts.Vizzy.CodeUi
             }
 
             return !CodeEditorControl.InsertPastedText(__instance, input);
+        }
+    }
+
+    /// <summary>
+    /// The code editor inserts indentation, newlines and Tab indentation itself. If a Tab
+    /// or Enter key-down reaches TMP anyway (for example a repeated or duplicated event),
+    /// TMP would append a literal tab/newline; that used to add trailing spaces after a
+    /// completion and a second newline after an auto-indented Enter. Blocking those
+    /// characters for the code input keeps TMP out of the editor's text edits.
+    /// </summary>
+    [HarmonyPatch(typeof(TMP_InputField), "Append", new Type[] { typeof(char) })]
+    internal static class TmpInputFieldAppendCharPatch
+    {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return AccessTools.Method(
+                typeof(TMP_InputField),
+                "Append",
+                new Type[] { typeof(char) }) != null;
+        }
+
+        private static bool Prefix(TMP_InputField __instance, char input)
+        {
+            if (CodeEditorControl.ShouldBlockTmpChar(__instance, input))
+            {
+                return false;
+            }
+
+            CodeEditorControl.CaptureBeforeTyping(__instance);
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Second line of defense for the same Tab issue: Insert(char) is where TMP actually
+    /// writes the character. Blocking a tab here covers any path that reaches Insert
+    /// without going through the patched Append(char) entry point.
+    /// </summary>
+    [HarmonyPatch(typeof(TMP_InputField), "Insert", new Type[] { typeof(char) })]
+    internal static class TmpInputFieldInsertCharPatch
+    {
+        [HarmonyPrepare]
+        private static bool Prepare()
+        {
+            return AccessTools.Method(
+                typeof(TMP_InputField),
+                "Insert",
+                new Type[] { typeof(char) }) != null;
+        }
+
+        private static bool Prefix(TMP_InputField __instance, char c)
+        {
+            if (CodeEditorControl.ShouldBlockTmpChar(__instance, c))
+            {
+                return false;
+            }
+
+            CodeEditorControl.CaptureBeforeTyping(__instance);
+            return true;
         }
     }
 }

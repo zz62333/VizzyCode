@@ -106,6 +106,11 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 fontSize,
                 textColor,
                 TextAlignmentOptions.Center);
+            // English labels need more room at large code font settings.
+            text.fontSizeMax = text.fontSize;
+            text.fontSizeMin = Mathf.Min(10f, text.fontSize);
+            text.enableAutoSizing = true;
+            text.overflowMode = TextOverflowModes.Ellipsis;
             RectTransform labelRect = text.rectTransform;
             labelRect.anchorMin = Vector2.zero;
             labelRect.anchorMax = Vector2.one;
@@ -196,6 +201,14 @@ namespace Assets.Scripts.Vizzy.CodeUi
             input.scrollSensitivity = 24f;
             input.navigation = new Navigation { mode = Navigation.Mode.None };
             input.onFocusSelectAll = false;
+            if (!multiline)
+            {
+                Outline border = root.gameObject.AddComponent<Outline>();
+                border.effectDistance = new Vector2(1f, -1f);
+                border.effectColor = VsCodeTheme.StrongBorder;
+                input.onSelect.AddListener(_ => border.effectColor = VsCodeTheme.Accent);
+                input.onDeselect.AddListener(_ => border.effectColor = VsCodeTheme.StrongBorder);
+            }
             input.SendMessage("OnEnable", SendMessageOptions.DontRequireReceiver);
 
             text.color = textColor;
@@ -211,11 +224,36 @@ namespace Assets.Scripts.Vizzy.CodeUi
         }
     }
 
+    internal sealed class ScrollWheelHandler : MonoBehaviour, IScrollHandler
+    {
+        public Action<float> Scrolled;
+
+        public void OnScroll(PointerEventData eventData)
+        {
+            Scrolled?.Invoke(eventData.scrollDelta.y);
+        }
+    }
+
+    // Unity deselects the input on pointer-down, even with navigation disabled.
+    internal sealed class ScrollbarInputFocus : MonoBehaviour, IPointerUpHandler
+    {
+        public TMP_InputField Input;
+
+        public void OnPointerUp(PointerEventData eventData)
+        {
+            if (eventData.button == PointerEventData.InputButton.Left && Input != null && Input.isActiveAndEnabled)
+            {
+                Input.ActivateInputField();
+            }
+        }
+    }
+
     internal sealed class HoverTint : MonoBehaviour, IPointerEnterHandler, IPointerExitHandler
     {
         public Image Target;
         public Color NormalColor;
         public Color HoverColor;
+        public Action<bool> HoverChanged;
 
         public void OnPointerEnter(PointerEventData eventData)
         {
@@ -240,6 +278,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
             }
 
             Target.color = hover ? HoverColor : NormalColor;
+            HoverChanged?.Invoke(hover);
         }
     }
 }

@@ -2,12 +2,15 @@ namespace Assets.Scripts.Vizzy
 {
     using System;
     using System.Collections.Generic;
+    using System.IO;
     using System.Text;
     using System.Text.RegularExpressions;
     using Assets.Scripts.Vizzy.CodeUi;
     using ModApi;
     using ModApi.Craft.Program;
+    using ModApi.Craft.Program.Expressions;
     using ModApi.Ui;
+    using SFB;
     using TMPro;
     using global::UI.Xml;
     using UnityEngine;
@@ -19,7 +22,7 @@ namespace Assets.Scripts.Vizzy
     /// explorer sidebar, editor tabs, breadcrumbs, syntax highlighting, line numbers,
     /// IntelliSense-style completion, a status bar and a problems panel.
     /// </summary>
-    public class CustomExpressionDialog : MonoBehaviour
+    public partial class CustomExpressionDialog : MonoBehaviour
     {
         private const string LayoutXml = @"<?xml version='1.0' encoding='utf-8'?>
 <XmlLayout xmlns='http://www.w3schools.com'>
@@ -35,259 +38,17 @@ namespace Assets.Scripts.Vizzy
         private const float SidebarWidth = 280f;
         private const float TabBarHeight = 36f;
         private const float BreadcrumbHeight = 24f;
-        private const float StatusBarHeight = 24f;
-        private const float ProblemsHeight = 130f;
+        private const float StatusBarHeight = 26f;
+        private const float ProblemsHeight = 180f;
+        private const float ProblemRowHeight = 24f;
         private const float DefaultCodeFontSize = 24f;
+        private const int MaxSuggestions = 8;
+        private const int QuickOpenVisibleRows = 12;
+        private const float SearchScrollbarWidth = 11f;
 
         private static readonly Regex Identifier = new Regex("^[A-Za-z_][A-Za-z0-9_]*$");
 
         private static readonly Color Transparent = new Color(0f, 0f, 0f, 0f);
-
-        /// <summary>
-        /// Rows of the explorer's "代码片段" section, grouped into Vz functions, craft
-        /// information, flight controls (throttle, attitude, translation), vectors,
-        /// optimization (ALGLIB QP / L-BFGS), common helpers and debug utilities. The
-        /// label is Chinese; clicking a row inserts the code at the caret.
-        /// </summary>
-        private static readonly VzSnippet[] VzSnippets =
-        {
-            new VzSnippet("读取变量对象", "Vz.GetVariable(ctx, \"name\")"),
-            new VzSnippet("读取数字变量", "Vz.Get(ctx, \"name\")"),
-            new VzSnippet("写入数字变量", "Vz.Set(ctx, \"name\", 0.0)"),
-            new VzSnippet("读取文本变量", "Vz.GetText(ctx, \"name\")"),
-            new VzSnippet("写入文本变量", "Vz.SetText(ctx, \"name\", \"text\")"),
-            new VzSnippet("读取向量变量", "Vz.GetVector(ctx, \"name\")"),
-            new VzSnippet("写入向量变量", "Vz.SetVector(ctx, \"name\", new Vector3d(0.0, 0.0, 1.0))"),
-            new VzSnippet("读取列表（只读）", "Vz.GetList(ctx, \"name\")"),
-            new VzSnippet("读取列表（可修改）", "List<ExpressionListItem> list = Vz.GetMutableList(ctx, \"name\");"),
-            new VzSnippet("标记列表已修改", "Vz.MarkListModified(ctx, \"name\");"),
-            new VzSnippet("列表 · 长度", "Vz.GetListCount(ctx, \"name\")"),
-            new VzSnippet("列表 · 读取元素", "Vz.GetListItem(ctx, \"name\", 0)"),
-            new VzSnippet("列表 · 追加元素", "Vz.AddListItem(ctx, \"name\", 0.0);"),
-            new VzSnippet("列表 · 插入元素", "Vz.InsertListItem(ctx, \"name\", 0, 0.0);"),
-            new VzSnippet("列表 · 修改元素", "Vz.SetListItem(ctx, \"name\", 0, 0.0);"),
-            new VzSnippet("列表 · 删除元素", "Vz.RemoveListItemAt(ctx, \"name\", 0);"),
-            new VzSnippet("列表 · 清空", "Vz.ClearList(ctx, \"name\");"),
-            new VzSnippet("写入列表变量", "Vz.SetList(ctx, \"name\", values)"),
-            new VzSnippet("调用表达式", "Vz.Call(ctx, \"name\")"),
-            new VzSnippet("调用表达式（取数字）", "Vz.CallNumber(ctx, \"name\")"),
-            new VzSnippet("读取全局数字", "Vz.GetGlobal(ctx, \"name\")"),
-            new VzSnippet("写入全局数字", "Vz.SetGlobal(ctx, \"name\", 0.0)"),
-            new VzSnippet("读取全局文本", "Vz.GetGlobalText(ctx, \"name\")"),
-            new VzSnippet("写入全局文本", "Vz.SetGlobalText(ctx, \"name\", \"text\")")
-        };
-
-        private static readonly VzSnippet[] VectorSnippets =
-        {
-            new VzSnippet("构造向量", "new Vector3d(0.0, 0.0, 0.0)"),
-            new VzSnippet("零向量", "Vector3d.zero"),
-            new VzSnippet("单位向上", "Vector3d.up"),
-            new VzSnippet("正前方", "Vector3d.forward"),
-            new VzSnippet("向量长度", "Vector3d.Magnitude("),
-            new VzSnippet("归一化", "Vector3d.Normalize("),
-            new VzSnippet("两点距离", "Vector3d.Distance("),
-            new VzSnippet("点积", "Vector3d.Dot("),
-            new VzSnippet("叉积", "Vector3d.Cross("),
-            new VzSnippet("夹角", "Vector3d.Angle("),
-            new VzSnippet("角度转弧度", "VzCodeMath.ToRadians("),
-            new VzSnippet("弧度转角度", "VzCodeMath.ToDegrees("),
-            new VzSnippet("线性插值", "Vector3d.Lerp("),
-            new VzSnippet("投影", "Vector3d.Project("),
-            new VzSnippet("反射", "Vector3d.Reflect(")
-        };
-
-        private static readonly VzSnippet[] OptimizationSnippets =
-        {
-            new VzSnippet("QP · 创建求解器", "alglib.minqpstate qp;\nalglib.minqpcreate(6, out qp);"),
-            new VzSnippet("QP · 二次项", "alglib.minqpsetquadraticterm(qp, hessian, true);"),
-            new VzSnippet("QP · 线性项", "alglib.minqpsetlinearterm(qp, linear);"),
-            new VzSnippet("QP · 线性约束", "alglib.minqpsetlc(qp, constraints, kinds);"),
-            new VzSnippet("QP · 变量边界", "alglib.minqpsetbc(qp, lowerBounds, upperBounds);"),
-            new VzSnippet("QP · 初始点", "alglib.minqpsetstartingpoint(qp, x0);"),
-            new VzSnippet("QP · 求解", "alglib.minqpoptimize(qp);"),
-            new VzSnippet("QP · 读取解", "alglib.minqpreport qpReport;\nalglib.minqpresults(qp, out solution, out qpReport);"),
-            new VzSnippet("L-BFGS · 创建求解器", "alglib.minlbfgsstate state;\nalglib.minlbfgscreate(6, 6, x0, out state);"),
-            new VzSnippet("L-BFGS · 收敛条件", "alglib.minlbfgssetcond(state, 1e-10, 0.0, 0.0, 90);"),
-            new VzSnippet("L-BFGS · 求解", "alglib.minlbfgsoptimize(state, gradient, null, null);"),
-            new VzSnippet("L-BFGS · 读取解", "alglib.minlbfgsreport report;\nalglib.minlbfgsresults(state, out x, out report);")
-        };
-
-        /// <summary>
-        /// Flight-control rows: everything that writes back into the craft's control
-        /// inputs. Throttle rows are the "节流阀" helpers (read, set, smooth, clamp,
-        /// altitude and vertical-speed control), followed by attitude, translation and
-        /// brake inputs.
-        /// </summary>
-        private static readonly VzSnippet[] ControlSnippets =
-        {
-            new VzSnippet("节流阀 · 读取", "ctx.Craft.Inputs.Throttle"),
-            new VzSnippet("节流阀 · 设定", "ctx.Craft.Inputs.Throttle = (float)throttle;"),
-            new VzSnippet("节流阀 · 全开", "ctx.Craft.Inputs.Throttle = 1.0f;"),
-            new VzSnippet("节流阀 · 关闭", "ctx.Craft.Inputs.Throttle = 0.0f;"),
-            new VzSnippet("节流阀 · 平滑", "ctx.Craft.Inputs.Throttle = (float)(0.85 * ctx.Craft.Inputs.Throttle + 0.15 * targetThrottle);"),
-            new VzSnippet("节流阀 · 限幅", "ctx.Craft.Inputs.Throttle = (float)Math.Max(0.0, Math.Min(1.0, throttle));"),
-            new VzSnippet("节流阀 · 按高度", "ctx.Craft.Inputs.Throttle = (float)Math.Max(0.0, Math.Min(1.0, (targetAltitude - ctx.Craft.Data.AltitudeAboveGroundLevel) * 0.05));"),
-            new VzSnippet("节流阀 · 垂直速度保持", "double targetVs = -2.0;\ndouble vsError = targetVs - ctx.Craft.Data.VerticalSurfaceVelocity;\nctx.Craft.Inputs.Throttle = (float)Math.Max(0.0, Math.Min(1.0, ctx.Craft.Inputs.Throttle + vsError * 0.002));"),
-            new VzSnippet("姿态 · 俯仰输入", "ctx.Craft.Inputs.Pitch = (float)pitch;"),
-            new VzSnippet("姿态 · 滚转输入", "ctx.Craft.Inputs.Roll = (float)roll;"),
-            new VzSnippet("姿态 · 偏航输入", "ctx.Craft.Inputs.Yaw = (float)yaw;"),
-            new VzSnippet("平移 · 前后", "ctx.Craft.Inputs.TranslateForward = (float)forward;"),
-            new VzSnippet("平移 · 左右", "ctx.Craft.Inputs.TranslateRight = (float)right;"),
-            new VzSnippet("平移 · 上下", "ctx.Craft.Inputs.TranslateUp = (float)up;"),
-            new VzSnippet("平移 · 开关", "ctx.Craft.Inputs.TranslationMode = true;"),
-            new VzSnippet("刹车", "ctx.Craft.Inputs.Brake = 1.0f;"),
-            new VzSnippet("PID · 设置俯仰 (P,I,D)", "Vz.SetPidPitch(ctx, 1.0, 0.0, 0.1);"),
-            new VzSnippet("PID · 设置滚转 (P,I,D)", "Vz.SetPidRoll(ctx, 1.0, 0.0, 0.1);"),
-            new VzSnippet("PID · 读取俯仰", "Vector3d pitchPid = Vz.GetPidPitch(ctx);"),
-            new VzSnippet("PID · 读取滚转", "Vector3d rollPid = Vz.GetPidRoll(ctx);")
-        };
-
-        private static readonly VzSnippet[] NavigationSnippets =
-        {
-            new VzSnippet("导航 · 设置目标（名称）", "Vz.SetTargetNode(ctx, \"名称\");"),
-            new VzSnippet("导航 · 设置目标（坐标）", "Vz.SetTargetVector(ctx, new Vector3d(0.0, 0.0, 0.0));"),
-            new VzSnippet("导航 · 锁定航向（方向）", "Vz.LockHeading(ctx, new Vector3d(0.0, 0.0, 1.0));"),
-            new VzSnippet("导航 · 锁定到坐标", "Vz.LockHeadingToward(ctx, new Vector3d(0.0, 0.0, 0.0));"),
-            new VzSnippet("导航 · 锁定到目标点", "var target = ctx.Craft.Data.NavSphereTarget;\nif (target != null)\n{\n    Vz.LockHeadingToward(ctx, target.Position);\n}"),
-            new VzSnippet("导航 · 锁定当前航向", "Vz.LockCurrentHeading(ctx);"),
-            new VzSnippet("导航 · 解锁航向", "Vz.UnlockHeading(ctx);"),
-            new VzSnippet("导航 · 是否锁定向", "ctx.Craft.NavSphere.HeadingLocked"),
-            new VzSnippet("导航 · 设置俯仰角", "Vz.SetNavPitch(ctx, 45.0);"),
-            new VzSnippet("导航 · 设置航向角", "Vz.SetNavHeading(ctx, 90.0);"),
-            new VzSnippet("导航 · 锁定俯仰+航向", "Vz.LockHeadingAngles(ctx, 45.0, 90.0);"),
-            new VzSnippet("坐标 · 经纬高 → PCI", "Vector3d pci = Vz.LatLongToPci(ctx, 0.0, 0.0, 1000.0);"),
-            new VzSnippet("坐标 · 经纬高(ASL) → PCI", "Vector3d pci = Vz.LatLongAslToPci(ctx, 0.0, 0.0, 1000.0);"),
-            new VzSnippet("坐标 · PCI → 经纬高", "Vector3d latLonAgl = Vz.PciToLatLong(ctx, ctx.Craft.Data.Position);"),
-            new VzSnippet("坐标 · PCI → 经纬高(ASL)", "Vector3d latLonAsl = Vz.PciToLatLongAsl(ctx, ctx.Craft.Data.Position);"),
-            new VzSnippet("坐标 · 局部向量 → PCI", "Vector3d pciDir = Vz.LocalVectorToPci(ctx, Vector3.forward);"),
-            new VzSnippet("坐标 · PCI → 局部向量", "Vector3 localDir = Vz.PciVectorToLocal(ctx, pciDir);"),
-            new VzSnippet("坐标 · 局部点 → PCI", "Vector3d pciPoint = Vz.LocalPointToPci(ctx, Vector3.zero);"),
-            new VzSnippet("坐标 · PCI → 局部点", "Vector3 localPoint = Vz.PciPointToLocal(ctx, pciPoint);")
-        };
-
-        /// <summary>
-        /// The three message outputs (screen / local log / flight log) and the C#
-        /// version of the "wait until" block.
-        /// </summary>
-        private static readonly VzSnippet[] MessageSnippets =
-        {
-            new VzSnippet("消息 · 屏幕显示", "Vz.DisplayMessage(ctx, \"text\", 2.0);"),
-            new VzSnippet("消息 · 本地日志", "Vz.LogMessage(ctx, \"text\");"),
-            new VzSnippet("消息 · 飞行日志（新条目）", "Vz.LogFlight(ctx, \"text\");"),
-            new VzSnippet("消息 · 飞行日志（覆盖更新）", "Vz.LogFlightUpdate(ctx, \"状态\", \"text\");"),
-            new VzSnippet("等待 · 条件完成", "Vz.WaitUntil(ctx, ctx.Craft.Data.AltitudeAboveGroundLevel > 1000.0);"),
-            new VzSnippet("等待 · 零秒（让出一帧）", "Vz.WaitFrame(ctx);"),
-            new VzSnippet("等待 · N 秒", "Vz.WaitSeconds(ctx, 2.0);"),
-            new VzSnippet("一次性执行（防重复）", "if (Vz.Once(ctx, \"key\"))\n{\n    \n}"),
-            new VzSnippet("协程 · 等一帧", "yield return 0;"),
-            new VzSnippet("协程 · 等 N 秒", "yield return 2.0;")
-        };
-
-        private static readonly VzSnippet[] CommonSnippets =
-        {
-            new VzSnippet("显示消息", "ctx.Craft.DisplayMessage(\"text\", 2f)"),
-            new VzSnippet("正弦函数", "Math.Sin("),
-            new VzSnippet("余弦函数", "Math.Cos("),
-            new VzSnippet("平方根", "Math.Sqrt("),
-            new VzSnippet("幂运算", "Math.Pow("),
-            new VzSnippet("反正切", "Math.Atan2("),
-            new VzSnippet("自然对数", "Math.Log("),
-            new VzSnippet("四舍五入", "Math.Round("),
-            new VzSnippet("字符串格式化", "String.Format("),
-            new VzSnippet("条件表达式", "(condition ? a : b)"),
-            new VzSnippet("循环", "for (int i = 0; i < n; i++)\n{\n    \n}")
-        };
-
-        private static readonly VzSnippet[] DebugSnippets =
-        {
-            new VzSnippet("日志 · 输出", "Debug.Log(\"value = \" + value);"),
-            new VzSnippet("消息 · 屏幕提示", "ctx.Craft.DisplayMessage(\"text\", 2f);"),
-            new VzSnippet("声音 · 蜂鸣", "ctx.Craft.PlayBeepSound(440f, 0.5f, 0.2f);"),
-            new VzSnippet("分级 · 下一级", "ctx.Craft.ActivateNextStage();"),
-            new VzSnippet("激活组 · 设置", "ctx.Craft.SetActivationGroupState(1, true);"),
-            new VzSnippet("激活组 · 读取", "ctx.Craft.GetActivationGroupState(1)")
-        };
-
-        private static readonly VzSnippet[] CraftInfoSnippets =
-        {
-            new VzSnippet("高度 · 离地高度", "ctx.Craft.Data.AltitudeAboveGroundLevel"),
-            new VzSnippet("高度 · 地形高度", "ctx.Craft.Data.AltitudeAboveTerrain"),
-            new VzSnippet("高度 · 海拔高度", "ctx.Craft.Data.AltitudeAboveSeaLevel"),
-            new VzSnippet("性能 · 本级燃烧时间", "ctx.Craft.Data.Performance.RemainingBurnTime"),
-            new VzSnippet("性能 · 当前推力", "ctx.Craft.Data.CurrentEngineThrustUnscaled"),
-            new VzSnippet("性能 · 当前比冲", "ctx.Craft.Data.Performance.CurrentIsp"),
-            new VzSnippet("性能 · 干质量", "(ctx.Craft.Data.CurrentMass - ctx.Craft.Data.FuelMass) * 100.0"),
-            new VzSnippet("性能 · 燃料质量", "ctx.Craft.Data.FuelMass * 100.0"),
-            new VzSnippet("性能 · 载具质量", "ctx.Craft.Data.CurrentMassUnscaled"),
-            new VzSnippet("性能 · 最大推力", "ctx.Craft.Data.MaxActiveEngineThrustUnscaled"),
-            new VzSnippet("性能 · 本级ΔV", "ctx.Craft.Data.Performance.DeltaVStage"),
-            new VzSnippet("性能 · 推重比", "ctx.Craft.Data.Performance.ThrustToWeightRatio"),
-            new VzSnippet("燃料 · 全部级燃料", "ctx.Craft.Data.Performance.FuelAllStagesPercentage"),
-            new VzSnippet("燃料 · 电池电量", "ctx.Craft.Data.RemainingBattery"),
-            new VzSnippet("燃料 · 本级燃料", "ctx.Craft.Data.RemainingFuelInStage"),
-            new VzSnippet("燃料 · 单组元燃料", "ctx.Craft.Data.RemainingMonopropellant"),
-            new VzSnippet("速度 · 目标速度", "(ctx.Craft.Data.NavSphereTarget == null ? Vector3d.zero : ctx.Craft.Data.NavSphereTarget.Velocity)"),
-            new VzSnippet("速度 · 加速度", "ctx.Craft.Data.Acceleration"),
-            new VzSnippet("速度 · 角速度", "ctx.Craft.Data.AngularVelocity"),
-            new VzSnippet("速度 · 阻力加速度", "ctx.Craft.CraftScript.DragAcceleration"),
-            new VzSnippet("速度 · 重力加速度", "ctx.Craft.Data.Gravity"),
-            new VzSnippet("速度 · 横向速度", "ctx.Craft.Data.LateralSurfaceVelocity"),
-            new VzSnippet("速度 · 马赫数", "ctx.Craft.Data.MachNumber"),
-            new VzSnippet("速度 · 轨道速度", "ctx.Craft.Data.Velocity"),
-            new VzSnippet("速度 · 表面速度", "ctx.Craft.Data.SurfaceVelocity"),
-            new VzSnippet("速度 · 垂直速度", "ctx.Craft.Data.VerticalSurfaceVelocity"),
-            new VzSnippet("输入 · 刹车", "ctx.Craft.Inputs.Brake"),
-            new VzSnippet("输入 · 俯仰输入", "ctx.Craft.Inputs.Pitch"),
-            new VzSnippet("输入 · 滚转输入", "ctx.Craft.Inputs.Roll"),
-            new VzSnippet("输入 · 滑块1", "ctx.Craft.Inputs.Slider1"),
-            new VzSnippet("输入 · 滑块2", "ctx.Craft.Inputs.Slider2"),
-            new VzSnippet("输入 · 滑块3", "ctx.Craft.Inputs.Slider3"),
-            new VzSnippet("输入 · 滑块4", "ctx.Craft.Inputs.Slider4"),
-            new VzSnippet("输入 · 油门", "ctx.Craft.Inputs.Throttle"),
-            new VzSnippet("输入 · 前后平移", "ctx.Craft.Inputs.TranslateForward"),
-            new VzSnippet("输入 · 左右平移", "ctx.Craft.Inputs.TranslateRight"),
-            new VzSnippet("输入 · 上下平移", "ctx.Craft.Inputs.TranslateUp"),
-            new VzSnippet("输入 · 平移模式", "ctx.Craft.Inputs.TranslationMode"),
-            new VzSnippet("输入 · 偏航输入", "ctx.Craft.Inputs.Yaw"),
-            new VzSnippet("导航 · 攻角", "ctx.Craft.Data.AngleOfAttack"),
-            new VzSnippet("导航 · 自动驾驶航向", "ctx.Craft.NavSphere.Heading"),
-            new VzSnippet("导航 · 自动驾驶俯仰", "ctx.Craft.NavSphere.Pitch"),
-            new VzSnippet("导航 · 倾转角", "ctx.Craft.Data.BankAngle"),
-            new VzSnippet("导航 · 滚转轴", "ctx.Craft.Data.CraftForward"),
-            new VzSnippet("导航 · 航向", "ctx.Craft.Data.Heading"),
-            new VzSnippet("导航 · 俯仰轴", "ctx.Craft.Data.CraftRight"),
-            new VzSnippet("导航 · 偏航轴", "ctx.Craft.Data.CraftUp"),
-            new VzSnippet("导航 · 东方", "ctx.Craft.Data.East"),
-            new VzSnippet("导航 · 北方", "ctx.Craft.Data.North"),
-            new VzSnippet("导航 · 俯仰角", "ctx.Craft.Data.Pitch"),
-            new VzSnippet("导航 · 载具位置", "ctx.Craft.Data.Position"),
-            new VzSnippet("导航 · 侧滑角", "ctx.Craft.Data.SideSlip"),
-            new VzSnippet("导航 · 目标位置", "(ctx.Craft.Data.NavSphereTarget == null ? Vector3d.zero : ctx.Craft.Data.NavSphereTarget.Position)"),
-            new VzSnippet("轨道 · 远地点高度", "ctx.Craft.Data.Orbit.ApoapsisAltitude"),
-            new VzSnippet("轨道 · 偏心率", "ctx.Craft.Data.Orbit.Eccentricity"),
-            new VzSnippet("轨道 · 轨道倾角", "ctx.Craft.Data.Orbit.Inclination"),
-            new VzSnippet("轨道 · 近地点高度", "ctx.Craft.Data.Orbit.PeriapsisAltitude"),
-            new VzSnippet("轨道 · 轨道周期", "ctx.Craft.Data.Orbit.Period"),
-            new VzSnippet("轨道 · 到远地点时间", "ctx.Craft.Data.Orbit.ApoapsisTime"),
-            new VzSnippet("轨道 · 到近地点时间", "ctx.Craft.Data.Orbit.PeriapsisTime"),
-            new VzSnippet("大气 · 空气密度", "ctx.Craft.Data.AtmosphereSample.AirDensity"),
-            new VzSnippet("大气 · 气压", "ctx.Craft.Data.AtmosphereSample.AirPressure"),
-            new VzSnippet("大气 · 音速", "ctx.Craft.Data.AtmosphereSample.SpeedOfSound"),
-            new VzSnippet("大气 · 气温", "ctx.Craft.Data.AtmosphereSample.Temperature"),
-            new VzSnippet("名称 · 载具名", "(ctx.Craft.CraftScript.CraftNode == null ? \"\" : ctx.Craft.CraftScript.CraftNode.Name)"),
-            new VzSnippet("名称 · 星球名", "ctx.Craft.Data.Orbit.Parent.Name"),
-            new VzSnippet("名称 · 目标名", "(ctx.Craft.Data.NavSphereTarget == null ? \"\" : ctx.Craft.Data.NavSphereTarget.Name)"),
-            new VzSnippet("名称 · 目标星球", "(ctx.Craft.Data.NavSphereTarget == null ? \"\" : ctx.Craft.Data.NavSphereTarget.Parent.Name)"),
-            new VzSnippet("其它 · 是否落地", "ctx.Craft.Data.Grounded"),
-            new VzSnippet("其它 · 级数", "(ctx.Craft.CraftScript.ActiveCommandPod == null ? 0.0 : ctx.Craft.CraftScript.ActiveCommandPod.NumStages)"),
-            new VzSnippet("其它 · 俯仰PID", "ctx.Craft.PidGainsPitch"),
-            new VzSnippet("其它 · 滚转PID", "ctx.Craft.PidGainsRoll"),
-            new VzSnippet("其它 · 太阳辐射", "ctx.Craft.Data.SolarRadiationIntensity"),
-            new VzSnippet("其它 · 当前级", "(ctx.Craft.CraftScript.ActiveCommandPod == null ? 0.0 : ctx.Craft.CraftScript.ActiveCommandPod.CurrentStage)"),
-            new VzSnippet("时间 · 帧时间", "ctx.Craft.FrameDeltaTime"),
-            new VzSnippet("时间 · 起飞后时间", "ctx.Craft.TimeSinceLaunch"),
-            new VzSnippet("时间 · 总时间", "ctx.Craft.TotalTime")
-        };
 
         private XmlElement _panel;
         private RectTransform _window;
@@ -298,7 +59,6 @@ namespace Assets.Scripts.Vizzy
         private RectTransform _codeHost;
         private RectTransform _problemsPanel;
         private RectTransform _suggestionPanel;
-        private RectTransform _tutorialOverlay;
         private RectTransform _tabBar;
         private RectTransform _breadcrumbBar;
         private RectTransform _statusBar;
@@ -307,75 +67,235 @@ namespace Assets.Scripts.Vizzy
         private TMP_InputField _classInput;
         private TMP_InputField _methodInput;
         private TMP_InputField _searchInput;
+        private TMP_InputField _searchReplaceInput;
+        private Button _searchCurrentButton;
+        private Button _searchAllButton;
+        private Button _searchMatchCaseButton;
+        private Button _searchWholeWordButton;
+        private Button _searchReplaceAllButton;
         private CodeEditorControl _editor;
 
-        private TextMeshProUGUI _tabTitle;
-        private TextMeshProUGUI _tabDirty;
-        private TextMeshProUGUI _fileLabel;
+        private ClassRow _activeRow;
         private TextMeshProUGUI _breadcrumbText;
-        private TextMeshProUGUI _outlineClassText;
-        private TextMeshProUGUI _outlineMethodText;
         private TextMeshProUGUI _compileStatusText;
+        private string _compileStatusLabel = L.T("未编译", "Not compiled");
+        private Color _compileStatusColor = VsCodeTheme.StatusMuted;
+        private string _transientStatus;
+        private float _transientStatusUntil;
+        private TextMeshProUGUI _liveCheckText;
+        private Button _autoCompileButton;
+        private bool _autoCompile;
+        private float _autoCompileDelay;
+        private float _draftBackupInterval;
+        private bool _autoSuggestions;
+        private bool _autoIndent;
+        private bool _autoPair;
+        private bool _liveCheckDirty;
+        private bool _autoCompileDirty;
+        private float _liveCheckAt;
+        private float _autoCompileAt;
+        private string _liveCheckMessage = L.T("实时检查：正常", "Live check OK");
+        private Color _liveCheckColor = VsCodeTheme.StatusMuted;
         private TextMeshProUGUI _lineColumnText;
         private TextMeshProUGUI _problemsTitle;
-        private TextMeshProUGUI _problemsBody;
+        private RectTransform _problemsList;
         private TextMeshProUGUI _problemBadgeText;
         private TextMeshProUGUI _searchSummary;
+        private RectTransform _searchResultsContent;
         private TextMeshProUGUI _suggestionsTitle;
-
+        private TMP_InputField _findInput;
+        private TMP_InputField _replaceInput;
+        private TextMeshProUGUI _findCountText;
+        private RectTransform _findPanel;
+        private RectTransform _findReplaceRow;
+        private Button _findPrevButton;
+        private Button _findNextButton;
+        private Button _findCloseButton;
+        private Button _findReplaceArrowButton;
+        private Button _matchCaseButton;
+        private Button _wholeWordButton;
+        private Button _replaceButton;
+        private Button _replaceAllButton;
+        private Func<TMP_InputField, Event, bool> _auxKeyHandler;
+        private RectTransform _quickOpenOverlay;
+        private RectTransform _quickOpenPanel;
+        private TMP_InputField _quickOpenInput;
+        private Scrollbar _quickOpenScrollbar;
+        private TextMeshProUGUI _quickOpenTitle;
+        private TextMeshProUGUI _quickOpenHint;
         private Image _problemBadge;
         private Image _compileStatusIcon;
 
         private Button _compileButton;
         private Button _cancelButton;
         private Button _saveButton;
+        private Button _undoButton;
+        private Button _redoButton;
+        private Button _findButton;
+        private ModApi.Ui.MessageDialogScript _confirmDialog;
 
         private readonly Dictionary<string, GameObject> _sidebarViews = new Dictionary<string, GameObject>();
         private readonly List<ActivityItem> _activityItems = new List<ActivityItem>();
         private readonly List<ExplorerSection> _explorerSections = new List<ExplorerSection>();
+        private readonly List<SnippetGroupNode> _snippetGroupRoots = new List<SnippetGroupNode>();
         private readonly List<GameObject> _searchResultRows = new List<GameObject>();
-        private readonly List<GameObject> _suggestionRows = new List<GameObject>();
+        private readonly List<Button> _suggestionRows = new List<Button>();
         private readonly List<VzSnippet> _suggestions = new List<VzSnippet>();
+        private readonly List<TextMatch> _findMatches = new List<TextMatch>();
+        private readonly List<GameObject> _problemRows = new List<GameObject>();
+        private readonly List<OutlineEntry> _outlineEntries = new List<OutlineEntry>();
+        private readonly List<OutlineRowNode> _outlineRowNodes = new List<OutlineRowNode>();
+        private readonly List<QuickOpenRow> _quickOpenRows = new List<QuickOpenRow>();
+        private readonly List<QuickOpenItem> _quickOpenItems = new List<QuickOpenItem>();
+        private readonly List<QuickOpenItem> _quickOpenFiltered = new List<QuickOpenItem>();
+        private readonly Dictionary<VZCodeCSharpExpression, ExpressionDraft> _drafts =
+            new Dictionary<VZCodeCSharpExpression, ExpressionDraft>();
+        private readonly Dictionary<VZCodeCSharpExpression, UndoHistoryState> _undoStates =
+            new Dictionary<VZCodeCSharpExpression, UndoHistoryState>();
+        private readonly List<ClassRow> _classRows = new List<ClassRow>();
 
         private RectTransform _explorerView;
+        private ExplorerSection _snippetSection;
+        private RectTransform _outlineContent;
+        private ExplorerSection _outlineSection;
+        private RectTransform _classActionsRow;
         private RectTransform _folderRow;
         private RectTransform _explorerDivider;
         private RectTransform _fileRow;
         private Image _folderChevron;
         private bool _folderExpanded = true;
         private ActivityItem _filesActivity;
-        private ActivityItem _tutorialActivity;
+        private ActivityItem _searchActivity;
 
         private Canvas _canvas;
         private Camera _uiCamera;
 
         private Action<string, string, string, string> _onApply;
-        private CustomCSharpExpression _expression;
+        private Action<VZCodeCSharpExpression, string, string, string, string> _onApplyDefinition;
+        private Func<string, string, string, string, VZCodeCSharpExpression> _onCreateDefinition;
+        private Func<VZCodeCSharpExpression, string> _onDeleteDefinition;
+        private VZCodeCSharpExpression _expression;
         private FlightProgram _program;
+
+        private const float ClassRowHeight = 28f;
+        private const float ClassActionsHeight = 58f;
+
+        private sealed class ExpressionDraft
+        {
+            public VZCodeCSharpExpression Definition;
+            public string Name;
+            public string ClassName;
+            public string MethodName;
+            public string Code;
+        }
+
+        private sealed class ClassRow
+        {
+            public VZCodeCSharpExpression Definition;
+            public RectTransform Root;
+            public HoverTint Hover;
+            public FileTab Tab;
+            public TextMeshProUGUI Label;
+            public TextMeshProUGUI DirtyDot;
+        }
+
+        private sealed class OutlineRowNode
+        {
+            public RectTransform Root;
+            public TextMeshProUGUI Label;
+        }
+
+        private enum QuickOpenMode
+        {
+            QuickOpen,
+            Commands,
+            Symbols,
+            Definitions,
+            Templates
+        }
+
+        private sealed class QuickOpenItem
+        {
+            public string Title;
+            public string Detail;
+            public Action Action;
+            public bool IsCommand;
+        }
+
+        private sealed class QuickOpenRow
+        {
+            public RectTransform Root;
+            public Image Background;
+            public HoverTint Hover;
+            public Button Button;
+            public TextMeshProUGUI Title;
+            public TextMeshProUGUI Detail;
+        }
 
         private bool _initialized;
         private bool _initializeRequested;
         private bool _suppressFieldEvents;
         private bool _dirty;
+        private bool _findVisible;
+        private bool _findReplaceVisible;
+        private bool _findMatchCase;
+        private bool _findWholeWord;
+        private bool _searchAllClasses;
+        private bool _searchMatchCase;
+        private bool _searchWholeWord;
+        private bool _searchDirty;
+        private float _searchAt;
+        private bool _draftsFileDirty;
+        private float _lastDraftAutosaveTime;
+        private bool _closedNormally;
+        private string _draftScope;
+        private bool _suppressFindRefresh;
+        private int _findCurrentIndex = -1;
         private bool _navigationCaptured;
         private bool _navigationWasEnabled;
         private int _focusCountdown;
         private string _lastSuggestionToken;
         private string _lastCompiledCode;
         private string _lastCompileError;
+        private string _loadedName;
+        private string _loadedClass;
+        private string _loadedMethod;
+        private string _loadedCode;
+        private string _lastCompiledClass;
         private int _suggestionIndex;
         private int _suggestionStart;
         private int _suggestionEnd;
+        private string _suppressedSuggestionToken;
+        private int _suppressedSuggestionCaret = -1;
+        private int _lastCompletionFrame = -1;
+        private int _lastEnterFrame = -1;
+        private bool _outlineDirty;
+        private int _outlineCurrentIndex = -1;
+        private bool _quickOpenVisible;
+        private QuickOpenMode _quickOpenMode;
+        private int _quickOpenIndex;
+        private int _quickOpenOffset;
+        private float _quickOpenWheelRemainder;
+        private string _cachedOtherCSharpSource;
+        private bool _otherCSharpSourceBuilt;
+        private float _findPanelWidth;
+        private float _findPanelFindHeight;
+        private float _findPanelReplaceHeight;
 
         /// <summary>
         /// Opens the editor for a new definition (<paramref name="expression"/> null) or an
-        /// existing definition.
+        /// existing definition. <paramref name="onApplyDefinition"/>, when supplied, applies
+        /// an arbitrary definition of the program so the editor can switch classes and save
+        /// all pending drafts together.
         /// </summary>
         public static void Show(
-            CustomCSharpExpression expression,
+            VZCodeCSharpExpression expression,
             Action<string, string, string, string> onApply,
             Transform parent,
-            FlightProgram program = null)
+            FlightProgram program = null,
+            Action<VZCodeCSharpExpression, string, string, string, string> onApplyDefinition = null,
+            Func<string, string, string, string, VZCodeCSharpExpression> onCreateDefinition = null,
+            Func<VZCodeCSharpExpression, string> onDeleteDefinition = null)
         {
             try
             {
@@ -388,29 +308,41 @@ namespace Assets.Scripts.Vizzy
 
                 if (dialog != null)
                 {
-                    dialog.Initialize(expression, onApply, program);
+                    dialog.Initialize(
+                        expression,
+                        onApply,
+                        program,
+                        onApplyDefinition,
+                        onCreateDefinition,
+                        onDeleteDefinition);
                 }
             }
             catch (Exception ex)
             {
-                Debug.LogError("[VizzyCode] Failed to open the C# expression editor: " + ex);
+                Debug.LogError("[VZCode] Failed to open the C# expression editor: " + ex);
             }
         }
 
         private void Initialize(
-            CustomCSharpExpression expression,
+            VZCodeCSharpExpression expression,
             Action<string, string, string, string> onApply,
-            FlightProgram program)
+            FlightProgram program,
+            Action<VZCodeCSharpExpression, string, string, string, string> onApplyDefinition,
+            Func<string, string, string, string, VZCodeCSharpExpression> onCreateDefinition,
+            Func<VZCodeCSharpExpression, string> onDeleteDefinition)
         {
             _expression = expression;
             _onApply = onApply;
+            _onApplyDefinition = onApplyDefinition;
+            _onCreateDefinition = onCreateDefinition;
+            _onDeleteDefinition = onDeleteDefinition;
             _program = program;
+            _cachedOtherCSharpSource = null;
+            _otherCSharpSourceBuilt = false;
             _initializeRequested = true;
+            _draftScope = DraftOwner.GetScope(program);
 
-            if (_initialized)
-            {
-                ApplyInitialValues();
-            }
+            if (_initialized) LoadInitialDrafts();
         }
 
         private void OnLayoutRebuilt(XmlLayout layout)
@@ -425,7 +357,7 @@ namespace Assets.Scripts.Vizzy
             _window = windowElement == null ? null : windowElement.rectTransform;
             if (_panel == null || _window == null)
             {
-                Debug.LogError("[VizzyCode] The VS Code editor layout could not find its root elements.");
+                Debug.LogError("[VZCode] The VS Code editor layout could not find its root elements.");
                 return;
             }
 
@@ -440,29 +372,107 @@ namespace Assets.Scripts.Vizzy
                 VsCodeTheme.SetGameFont(fontProbe.font);
             }
 
+            _windowFrame = _window;
+            _window = UiFactory.CreateRect("Workbench", _windowFrame);
+            SizeWorkbench();
             BuildWindow();
+            RefreshWorkbenchLayout();
             _initialized = true;
 
-            if (_initializeRequested)
+            if (_initializeRequested) LoadInitialDrafts();
+        }
+
+        // XML layout can finish either before or after Initialize.
+        private void LoadInitialDrafts()
+        {
+            EnsureDataDirectories();
+            _drafts.Clear();
+            int restored = RestoreDraftsFromDisk();
+            ApplyInitialValues(false);
+            if (restored > 0)
             {
-                ApplyInitialValues();
+                MarkDraftsDirty();
+                ShowTransientStatus(L.T("已恢复 ", "Restored drafts for ") + restored + L.T(" 个类的草稿。", restored == 1 ? " file." : " files."), VsCodeTheme.StatusWarning, 4.5f);
             }
         }
 
-        private void ApplyInitialValues()
+        private void ApplyInitialValues(bool clearDrafts = true)
         {
-            string name = _expression == null || string.IsNullOrEmpty(_expression.Name)
-                ? VizzyBlockRegistration.CSharpExpressionDefaultName
-                : _expression.Name;
-            string className = _expression == null || string.IsNullOrEmpty(_expression.ClassName)
-                ? "MyExpression"
-                : _expression.ClassName;
-            string methodName = _expression == null
-                ? "Evaluate"
-                : (_expression.MethodName ?? string.Empty);
-            string code = _expression == null || string.IsNullOrWhiteSpace(_expression.Code)
-                ? BuildDefaultCode(className, methodName)
-                : _expression.Code;
+            if (clearDrafts)
+            {
+                _drafts.Clear();
+            }
+
+            LoadExpressionState(_expression, true, 4, false);
+        }
+
+        /// <summary>
+        /// Loads one definition (or its pending draft) into the editor fields. Used both for
+        /// the initial load and when switching classes without closing the dialog.
+        /// </summary>
+        private void LoadExpressionState(
+            VZCodeCSharpExpression definition,
+            bool showPanel,
+            int focusCountdown,
+            bool preserveProblems)
+        {
+            if (_quickOpenVisible)
+            {
+                _quickOpenVisible = false;
+                if (_quickOpenOverlay != null)
+                {
+                    _quickOpenOverlay.gameObject.SetActive(false);
+                }
+            }
+
+            _expression = definition;
+            _otherCSharpSourceBuilt = false;
+            _cachedOtherCSharpSource = null;
+            _searchDirty = true;
+            ExpressionDraft draft = null;
+            if (definition != null)
+            {
+                _drafts.TryGetValue(definition, out draft);
+            }
+
+            string defaultName = VizzyBlockRegistration.CSharpExpressionDefaultName;
+            string name = definition == null || string.IsNullOrEmpty(definition.Name) ? defaultName : definition.Name;
+            string className = definition == null || string.IsNullOrEmpty(definition.ClassName)
+                ? "MyExpression" : definition.ClassName;
+            string methodName = definition == null ? "Evaluate" : (definition.MethodName ?? string.Empty);
+            string code = definition == null || string.IsNullOrWhiteSpace(definition.Code)
+                ? BuildDefaultCode(className, methodName) : definition.Code;
+
+            // A draft is the working copy, not the saved baseline. Undoing a change
+            // after switching back to this file must clear the unsaved indicator.
+            _loadedName = name;
+            _loadedClass = className;
+            _loadedMethod = methodName;
+            _loadedCode = code;
+            if (draft != null)
+            {
+                name = draft.Name ?? string.Empty;
+                className = draft.ClassName ?? string.Empty;
+                methodName = draft.MethodName ?? string.Empty;
+                code = draft.Code ?? string.Empty;
+                _drafts.Remove(definition);
+            }
+
+            if (_findPanel != null)
+            {
+                _findPanel.gameObject.SetActive(false);
+                _findReplaceRow.gameObject.SetActive(false);
+            }
+
+            _findVisible = false;
+            _findReplaceVisible = false;
+            _findMatches.Clear();
+            _findCurrentIndex = -1;
+            if (_findInput != null)
+            {
+                _findInput.text = string.Empty;
+                _replaceInput.text = string.Empty;
+            }
 
             _suppressFieldEvents = true;
             _nameInput.text = name;
@@ -470,23 +480,48 @@ namespace Assets.Scripts.Vizzy
             _methodInput.text = methodName;
             _editor.SetText(code);
             _suppressFieldEvents = false;
+            _statusCaret = -1;
+            ScheduleLiveChecks(0.05f);
 
-            _dirty = false;
-            _lastCompiledCode = null;
-            _lastCompileError = null;
-            UpdateDirtyVisual();
+            UndoHistoryState storedUndo;
+            if (definition != null && _undoStates.TryGetValue(definition, out storedUndo))
+            {
+                _editor.RestoreUndoState(storedUndo);
+            }
+
+            CodeEditorControl.ViewState view;
+            if (definition != null && _views.TryGetValue(definition, out view))
+            {
+                _editor.RestoreView(view);
+            }
+
+            RefreshOutlineFromCode();
+            _dirty = HasChangedFromSaved();
+            UpdateUndoRedoButtons();
+            RebuildClassRows();
             UpdateFileLabels();
-            UpdateCompileStatus("未编译", VsCodeTheme.StatusMuted);
-            HideProblems();
             HideSuggestions();
             SuppressNavigation();
 
-            if (_panel != null)
+            if (!preserveProblems)
+            {
+                _lastCompiledCode = null;
+                _lastCompileError = null;
+                _lastCompiledClass = null;
+                UpdateCompileStatus(L.T("未编译", "Not compiled"), VsCodeTheme.StatusMuted);
+                HideProblems();
+            }
+            else if (_problemRows.Count > 0)
+            {
+                RefreshProblemColors();
+            }
+
+            if (showPanel && _panel != null)
             {
                 _panel.Show();
             }
 
-            _focusCountdown = 4;
+            _focusCountdown = focusCountdown;
         }
 
         /// <summary>
@@ -495,6 +530,10 @@ namespace Assets.Scripts.Vizzy
         /// </summary>
         private void BuildWindow()
         {
+            ModSettings settings = ModSettings.Instance;
+            _autoCompile = (settings?.AutoCompile?.Value ?? true) && !CSharpExpressionCompiler.AutoCompilePaused;
+            ReadEditingPreferences(settings);
+
             Image background = _window.gameObject.GetComponent<Image>();
             if (background == null)
             {
@@ -514,13 +553,15 @@ namespace Assets.Scripts.Vizzy
             _body = UiFactory.CreateRect("Body", _window);
             _body.anchorMin = Vector2.zero;
             _body.anchorMax = Vector2.one;
-            _body.offsetMin = Vector2.zero;
+            _body.offsetMin = new Vector2(0f, StatusBarHeight);
             _body.offsetMax = new Vector2(0f, -TitleBarHeight);
 
             BuildActivityBar();
             BuildSidebar();
             BuildEditorGroup();
-            BuildTutorialOverlay();
+            BuildActivityHint();
+            BuildReferenceOverlay();
+            BuildQuickOpenPanel();
             ShowEditorView();
             HideSuggestions();
 
@@ -567,28 +608,34 @@ namespace Assets.Scripts.Vizzy
             TextMeshProUGUI title = UiFactory.CreateText(
                 titleBar,
                 "Title",
-                "Vizzy 代码",
+                L.T("Vizzy 代码", "Vizzy Code"),
                 VsCodeTheme.UiFont,
                 12f,
                 VsCodeTheme.TextPrimary,
                 TextAlignmentOptions.Left);
             PlaceLeft(title.rectTransform, 38f, 0f, 140f, TitleBarHeight);
 
-            TextMeshProUGUI subtitle = UiFactory.CreateText(
-                titleBar,
-                "Subtitle",
-                "C# 表达式",
-                VsCodeTheme.UiFont,
-                10.5f,
-                VsCodeTheme.TextMuted,
-                TextAlignmentOptions.Left);
-            PlaceLeft(subtitle.rectTransform, 132f, 0f, 150f, TitleBarHeight);
+            title.fontStyle = FontStyles.Bold;
+            title.fontSize = 15f;
+            AddLanguageButton(titleBar);
+            _commandCenter = UiFactory.CreateButton(
+                titleBar, "Quick Open", L.T("搜索文件、方法和命令     Ctrl+P", "Find files, methods and commands     Ctrl+P"), VsCodeTheme.UiFont,
+                10.5f, VsCodeTheme.InputBackground, VsCodeTheme.StrongBorder,
+                VsCodeTheme.TextDim, () => OpenQuickOpen(QuickOpenMode.QuickOpen));
+            TextMeshProUGUI commandLabel = _commandCenter.GetComponentInChildren<TextMeshProUGUI>(true);
+            commandLabel.overflowMode = TextOverflowModes.Ellipsis;
+            Image magnifier = UiFactory.CreateImage(_commandCenter.transform, "Search", VsCodeTheme.TextDim);
+            magnifier.sprite = VsCodeIcons.Get(VsCodeIcon.Search);
+            PlaceLeft(magnifier.rectTransform, 7f, 0f, 18f, 18f);
+            commandLabel.rectTransform.offsetMin = new Vector2(28f, 0f);
+            commandLabel.rectTransform.offsetMax = new Vector2(-28f, 0f);
+            AddInputBorder(_commandCenter.gameObject);
 
             _compileButton = CreateTitleButton(
                 titleBar,
                 "Compile Button",
-                "编译",
-                "编译",
+                L.T("编译", "Compile"),
+                L.T("编译", "Compile"),
                 VsCodeTheme.StrongBorder,
                 VsCodeTheme.Scale(VsCodeTheme.StrongBorder, 1.25f),
                 176f,
@@ -597,23 +644,53 @@ namespace Assets.Scripts.Vizzy
             _cancelButton = CreateTitleButton(
                 titleBar,
                 "Cancel Button",
-                "取消",
-                "取消",
+                L.T("取消", "Cancel"),
+                L.T("取消", "Cancel"),
                 Transparent,
                 VsCodeTheme.HoverBackground,
                 96f,
                 72f,
-                Close);
+                RequestClose);
             _saveButton = CreateTitleButton(
                 titleBar,
                 "Save Button",
-                "保存",
-                "保存",
+                L.T("保存", "Save"),
+                L.T("保存", "Save"),
                 VsCodeTheme.Accent,
                 VsCodeTheme.AccentHover,
                 12f,
                 76f,
                 Save);
+            _redoButton = CreateTitleButton(
+                titleBar,
+                "Redo Button",
+                L.T("重做", "Redo"),
+                L.T("重做", "Redo"),
+                Transparent,
+                VsCodeTheme.HoverBackground,
+                276f,
+                64f,
+                RedoCode);
+            _undoButton = CreateTitleButton(
+                titleBar,
+                "Undo Button",
+                L.T("撤销", "Undo"),
+                L.T("撤销", "Undo"),
+                Transparent,
+                VsCodeTheme.HoverBackground,
+                348f,
+                64f,
+                UndoCode);
+            _findButton = CreateTitleButton(
+                titleBar,
+                "Find Button",
+                L.T("查找", "Find"),
+                L.T("查找", "Find"),
+                Transparent,
+                VsCodeTheme.HoverBackground,
+                420f,
+                64f,
+                OpenFindFromButton);
         }
 
         private Button CreateTitleButton(
@@ -660,44 +737,44 @@ namespace Assets.Scripts.Vizzy
             background.sprite = null;
             background.raycastTarget = true;
 
-            _filesActivity = AddActivityItem("资源管理器", VsCodeIcon.Files, null, ShowEditorView, 0);
-            _tutorialActivity = AddActivityItem("教程", VsCodeIcon.Book, null, ShowTutorialOverlay, 1);
+            _filesActivity = AddActivityItem(L.T("资源管理器", "Explorer"), VsCodeIcon.Files, "EXPLORER", ShowEditorView, 0);
+            _searchActivity = AddActivityItem(L.T("搜索", "Search"), VsCodeIcon.Search, "SEARCH", ShowSearchView, 1);
+            _settingsActivity = AddActivityItem(L.T("设置", "Settings"), VsCodeIcon.Gear, null, () => ShowReference(ReferencePage.Settings), 2);
+            _tutorialActivity = AddActivityItem(L.T("教程", "Tutorial"), VsCodeIcon.Book, null, () => ShowReference(ReferencePage.Tutorial), 3);
+            _shortcutsActivity = AddActivityItem(L.T("快捷键", "Shortcuts"), VsCodeIcon.Keyboard, null, () => ShowReference(ReferencePage.Shortcuts), 4);
             SelectActivity(_filesActivity);
         }
 
         private void ShowEditorView()
         {
-            if (_tutorialOverlay != null)
-            {
-                _tutorialOverlay.gameObject.SetActive(false);
-            }
+            _referenceOverlay.gameObject.SetActive(false);
 
             EnsureSidebarVisible();
-            SetSidebarView("资源管理器");
+            SetSidebarView("EXPLORER");
             SelectActivity(_filesActivity);
+            _focusCountdown = 1;
         }
 
-        private void ShowTutorialOverlay()
+        private void ShowSearchView()
         {
-            if (_tutorialOverlay != null)
-            {
-                _tutorialOverlay.gameObject.SetActive(true);
-                _tutorialOverlay.SetAsLastSibling();
-            }
+            _referenceOverlay.gameObject.SetActive(false);
 
-            SelectActivity(_tutorialActivity);
+            _focusCountdown = 0;
+            EnsureSidebarVisible();
+            SetSidebarView("SEARCH");
+            SelectActivity(_searchActivity);
+            RefreshSearchResultsNow();
+            if (_searchInput != null)
+            {
+                _searchInput.ActivateInputField();
+            }
         }
 
         private void EnsureSidebarVisible()
         {
-            if (_sidebar != null)
+            if (!_sidebar.gameObject.activeSelf)
             {
-                _sidebar.gameObject.SetActive(true);
-            }
-
-            if (_editorGroup != null)
-            {
-                _editorGroup.offsetMin = new Vector2(ActivityBarWidth + SidebarWidth, 0f);
+                SetSidebarVisible(true);
             }
         }
 
@@ -744,7 +821,7 @@ namespace Assets.Scripts.Vizzy
             iconImage.rectTransform.anchorMax = new Vector2(0.5f, 0.5f);
             iconImage.rectTransform.pivot = new Vector2(0.5f, 0.5f);
             iconImage.rectTransform.anchoredPosition = Vector2.zero;
-            iconImage.rectTransform.sizeDelta = new Vector2(23f, 23f);
+            iconImage.rectTransform.sizeDelta = new Vector2(26f, 26f);
 
             ActivityItem item = new ActivityItem
             {
@@ -757,17 +834,18 @@ namespace Assets.Scripts.Vizzy
             };
             _activityItems.Add(item);
 
+            hover.HoverChanged = visible => ShowActivityHint(item, visible);
             button.onClick.AddListener(() =>
             {
-                if (item.Action != null)
+                ShowActivityHint(item, false);
+                if (item.View != null && _sidebar.gameObject.activeSelf &&
+                    _sidebarViews[item.View].activeSelf && !_referenceOverlay.gameObject.activeSelf)
                 {
-                    item.Action();
+                    ToggleSidebar();
                     return;
                 }
 
-                SelectActivity(item);
-                EnsureSidebarVisible();
-                SetSidebarView(item.View);
+                item.Action();
             });
 
             return item;
@@ -777,21 +855,9 @@ namespace Assets.Scripts.Vizzy
         {
             foreach (ActivityItem item in _activityItems)
             {
-                bool active = item == selected && item.View != null;
-                item.Icon.color = active ? VsCodeTheme.TextBright : VsCodeTheme.TextMuted;
+                bool active = item == selected;
+                item.Icon.color = active ? VsCodeTheme.TextBright : VsCodeTheme.TextDim;
                 item.Indicator.gameObject.SetActive(active);
-            }
-        }
-
-        private void SelectViewActivity(string view)
-        {
-            foreach (ActivityItem item in _activityItems)
-            {
-                if (item.View == view)
-                {
-                    SelectActivity(item);
-                    return;
-                }
             }
         }
 
@@ -817,6 +883,7 @@ namespace Assets.Scripts.Vizzy
             border.rectTransform.sizeDelta = new Vector2(1f, 0f);
 
             BuildExplorerView();
+            BuildSearchView();
         }
 
         private RectTransform CreateSidebarView(string name)
@@ -833,13 +900,13 @@ namespace Assets.Scripts.Vizzy
 
         private void BuildExplorerView()
         {
-            RectTransform view = CreateSidebarView("资源管理器");
+            RectTransform view = CreateSidebarView("EXPLORER");
             view.gameObject.SetActive(true);
+            CreateSidebarHeader(view, L.T("资源管理器", "Explorer"));
+            view = CreateListViewport(view, 36f, 0f, out _explorerScroll);
             _explorerView = view;
 
-            CreateSidebarHeader(view, "资源管理器");
-
-            _folderRow = TopLeft(view, "Folder Row", 0f, 35f, SidebarWidth, 26f);
+            _folderRow = TopLeft(view, "Folder Row", 0f, 0f, SidebarWidth, 26f);
             Image folderBackground = _folderRow.gameObject.AddComponent<Image>();
             folderBackground.color = Transparent;
             folderBackground.sprite = null;
@@ -867,7 +934,7 @@ namespace Assets.Scripts.Vizzy
             TextMeshProUGUI folderLabel = UiFactory.CreateText(
                 _folderRow,
                 "Folder Label",
-                "C# 表达式",
+                L.T("C# 表达式", "C# Expressions"),
                 VsCodeTheme.UiFont,
                 SidebarFont(12f),
                 VsCodeTheme.TextPrimary,
@@ -875,58 +942,37 @@ namespace Assets.Scripts.Vizzy
             SetTopLeft(folderLabel.rectTransform, 31f, 0f, SidebarWidth - 45f, 26f);
             folderLabel.fontStyle = FontStyles.Bold;
 
-            _fileRow = TopLeft(view, "File Row", 0f, 61f, SidebarWidth, 28f);
-            Image fileBackground = _fileRow.gameObject.AddComponent<Image>();
-            fileBackground.color = VsCodeTheme.SelectedBackground;
-            fileBackground.sprite = null;
-            fileBackground.raycastTarget = true;
-
-            Image badge = CreateCSharpBadge(_fileRow, 22f, 7f, 15f);
-            badge.name = "File Badge";
-
-            _fileLabel = UiFactory.CreateText(
-                _fileRow,
-                "File Name",
-                "MyExpression.cs",
-                VsCodeTheme.UiFont,
-                SidebarFont(12.5f),
-                VsCodeTheme.TextBright,
-                TextAlignmentOptions.Left);
-            PlaceLeft(_fileLabel.rectTransform, 44f, 0f, SidebarWidth - 56f, 28f);
+            _fileRow = TopLeft(view, "Class List", 0f, 26f, SidebarWidth, ClassRowHeight);
+            _classActionsRow = TopLeft(_fileRow, "Class Actions", 0f, 0f, SidebarWidth, 56f);
+            AddClassActionButton("New Class", L.T("新建", "New"), 0, 0, CreateNewClass);
+            AddClassActionButton("New From Template", L.T("模板", "Templates"), 1, 0, OpenTemplatePicker);
+            AddClassActionButton("Duplicate Class", L.T("复制", "Copy"), 2, 0, DuplicateCurrentClass);
+            AddClassActionButton("Delete Class", L.T("删除", "Delete"), 3, 0, DeleteCurrentClass);
+            AddClassActionButton("Import Class", L.T("导入", "Import"), 0, 1, ImportClassFromFile);
+            AddClassActionButton("Export Class", L.T("导出", "Export"), 1, 1, ExportCurrentClass);
+            AddClassActionButton("Import Folder", L.T("批量导入", "Import folder"), 2, 1, ImportClassesFromFolder);
 
             _explorerDivider = CreateDivider(view, 89f);
 
             RectTransform expressionContent;
-            CreateExplorerSection(view, "表达式", 138f, out expressionContent);
-            _nameInput = CreatePropertyField(expressionContent, 0f, "块名称", "我的 C# 表达式");
-            _classInput = CreatePropertyField(expressionContent, 46f, "类名", "MyExpression");
-            _methodInput = CreatePropertyField(expressionContent, 92f, "入口方法", "Evaluate");
+            CreateExplorerSection(view, L.T("表达式", "Expression"), 138f, out expressionContent);
+            _nameInput = CreatePropertyField(expressionContent, 0f, L.T("块名称", "Block name"), L.T("我的 C# 表达式", "My C# Expression"));
+            _classInput = CreatePropertyField(expressionContent, 46f, L.T("类名", "Class name"), "MyExpression");
+            _methodInput = CreatePropertyField(expressionContent, 92f, L.T("入口方法", "Entry method"), "Evaluate");
 
             RectTransform outlineContent;
-            CreateExplorerSection(view, "大纲", 46f, out outlineContent);
-            _outlineClassText = CreateSymbolRow(
-                outlineContent, 0f, VsCodeTheme.CodeType, "C", "MyExpression", () => JumpToSymbol("class "));
-            _outlineMethodText = CreateSymbolRow(
-                outlineContent, 23f, VsCodeTheme.CodeFunction, "M", "Evaluate", () =>
-                {
-                    string methodName = _outlineMethodText == null ? "Evaluate" : _outlineMethodText.text;
-                    NavigateToSymbol(methodName + "(");
-                });
+            _outlineSection = CreateExplorerSection(view, L.T("大纲", "Outline"), 0f, out outlineContent);
+            _outlineContent = outlineContent;
 
             RectTransform snippetsContent;
-            CreateExplorerSection(view, "代码片段", 580f, out snippetsContent);
+            _snippetSection = CreateExplorerSection(view, L.T("代码片段", "Snippets"), 0f, out snippetsContent);
 
-            RectTransform snippetList;
-            CreateScrollArea(snippetsContent, 0f, 4f, out snippetList);
-            CreateSnippetGroup(snippetList, "Vz 函数", VzSnippets);
-            CreateSnippetGroup(snippetList, "载具信息", CraftInfoSnippets);
-            CreateSnippetGroup(snippetList, "控制（节流阀）", ControlSnippets);
-            CreateSnippetGroup(snippetList, "导航（目标/航向）", NavigationSnippets);
-            CreateSnippetGroup(snippetList, "消息 / 等待", MessageSnippets);
-            CreateSnippetGroup(snippetList, "向量", VectorSnippets);
-            CreateSnippetGroup(snippetList, "优化（ALGLIB）", OptimizationSnippets);
-            CreateSnippetGroup(snippetList, "常用", CommonSnippets);
-            CreateSnippetGroup(snippetList, "调试", DebugSnippets);
+            _snippetGroupRoots.Clear();
+            foreach (VzSnippetGroup group in VzSnippetCatalog.ExplorerGroups)
+            {
+                _snippetGroupRoots.Add(CreateSnippetGroup(snippetsContent, group, 0));
+            }
+            RefreshSnippetVisibility();
 
             _nameInput.onValueChanged.AddListener(value => OnFieldChanged(false));
             _classInput.onValueChanged.AddListener(value => OnFieldChanged(true));
@@ -1020,8 +1066,6 @@ namespace Assets.Scripts.Vizzy
                 return;
             }
 
-            _folderRow.anchoredPosition = new Vector2(0f, -35f);
-
             bool expanded = _folderExpanded;
             _fileRow.gameObject.SetActive(expanded);
             if (_explorerDivider != null)
@@ -1029,12 +1073,23 @@ namespace Assets.Scripts.Vizzy
                 _explorerDivider.gameObject.SetActive(expanded);
             }
 
+            float classListHeight = Mathf.Max(1, _classRows.Count) * ClassRowHeight;
+            float listHeight = classListHeight + ClassActionsHeight;
             if (expanded)
             {
-                _fileRow.anchoredPosition = new Vector2(0f, -61f);
+                _fileRow.sizeDelta = new Vector2(SidebarWidth, listHeight);
+                if (_classActionsRow != null)
+                {
+                    _classActionsRow.anchoredPosition = new Vector2(0f, -(classListHeight + 2f));
+                }
+
+                if (_explorerDivider != null)
+                {
+                    _explorerDivider.anchoredPosition = new Vector2(0f, -(26f + listHeight));
+                }
             }
 
-            float y = expanded ? 98f : 61f;
+            float y = expanded ? 26f + listHeight + 8f : 26f;
             foreach (ExplorerSection section in _explorerSections)
             {
                 float height = 26f + (section.Expanded ? section.ContentHeight : 0f);
@@ -1044,7 +1099,1325 @@ namespace Assets.Scripts.Vizzy
                 section.Content.gameObject.SetActive(section.Expanded);
                 section.Chevron.sprite = VsCodeIcons.Get(
                     section.Expanded ? VsCodeIcon.ChevronDown : VsCodeIcon.ChevronRight);
+                section.Content.sizeDelta = new Vector2(SidebarWidth, section.ContentHeight);
                 y += height + 4f;
+            }
+
+            _explorerView.sizeDelta = new Vector2(0f, y);
+        }
+
+        private void AddClassActionButton(
+            string name,
+            string label,
+            int column,
+            int row,
+            Action action)
+        {
+            float cellWidth = (SidebarWidth - 24f) / (row == 0 ? 4 : 3);
+            Button button = CreateFindButton(
+                _classActionsRow,
+                name,
+                label,
+                9f + column * cellWidth,
+                -29f * row,
+                cellWidth - 3f,
+                26f,
+                PanelButtonFont(13f),
+                action);
+            if (action == (Action)DeleteCurrentClass)
+            {
+                button.GetComponentInChildren<TextMeshProUGUI>(true).color = VsCodeTheme.Error;
+            }
+        }
+
+        private List<VZCodeCSharpExpression> GetDefinitionList()
+        {
+            List<VZCodeCSharpExpression> definitions = new List<VZCodeCSharpExpression>();
+            if (_program != null)
+            {
+                foreach (CustomExpression expression in _program.CustomExpressions)
+                {
+                    VZCodeCSharpExpression csharp = expression as VZCodeCSharpExpression;
+                    if (csharp != null && !definitions.Contains(csharp))
+                    {
+                        definitions.Add(csharp);
+                    }
+                }
+            }
+
+            if (_expression != null && !definitions.Contains(_expression))
+            {
+                definitions.Insert(0, _expression);
+            }
+
+            return definitions;
+        }
+
+        private string GetEffectiveClassName(VZCodeCSharpExpression definition)
+        {
+            if (definition == null)
+            {
+                return "MyExpression";
+            }
+
+            if (ReferenceEquals(definition, _expression) && _classInput != null)
+            {
+                string typed = NormalizeIdentifier(_classInput.text, null);
+                if (typed != null)
+                {
+                    return typed;
+                }
+            }
+
+            ExpressionDraft draft;
+            if (_drafts.TryGetValue(definition, out draft))
+            {
+                string draftClass = NormalizeIdentifier(draft.ClassName, null);
+                if (draftClass != null)
+                {
+                    return draftClass;
+                }
+            }
+
+            return string.IsNullOrEmpty(definition.ClassName)
+                ? "MyExpression"
+                : definition.ClassName;
+        }
+
+        private string GetDefinitionFileName(VZCodeCSharpExpression definition)
+        {
+            return SanitizeFileName(GetEffectiveClassName(definition)) + ".cs";
+        }
+
+        private void RebuildClassRows()
+        {
+            if (_fileRow == null)
+            {
+                return;
+            }
+
+            List<VZCodeCSharpExpression> definitions = GetDefinitionList();
+            if (_expression == null)
+            {
+                // The legacy single-file dialog has no definition to store a draft against.
+                definitions.Clear();
+                definitions.Add(null);
+            }
+
+            while (_classRows.Count > definitions.Count)
+            {
+                int last = _classRows.Count - 1;
+                ClassRow removed = _classRows[last];
+                removed.Root.gameObject.SetActive(false);
+                removed.Tab.Root.gameObject.SetActive(false);
+                Destroy(removed.Root.gameObject);
+                Destroy(removed.Tab.Root.gameObject);
+                _classRows.RemoveAt(last);
+            }
+
+            _activeRow = null;
+            for (int i = 0; i < definitions.Count; i++)
+            {
+                if (i == _classRows.Count)
+                {
+                    _classRows.Add(CreateClassRow(i));
+                }
+
+                ClassRow row = _classRows[i];
+                row.Definition = definitions[i];
+                bool current = ReferenceEquals(row.Definition, _expression);
+                if (current)
+                {
+                    _activeRow = row;
+                }
+
+                row.Hover.Target.color = row.Hover.NormalColor =
+                    current ? VsCodeTheme.SelectedBackground : Transparent;
+                row.Label.color = current ? VsCodeTheme.TextBright : VsCodeTheme.TextPrimary;
+                row.Label.text = GetDefinitionFileName(row.Definition);
+                row.Tab.Label.text = row.Label.text;
+                row.Tab.Label.color = current ? VsCodeTheme.TextBright : VsCodeTheme.TextDim;
+                row.Tab.Hover.Target.color = row.Tab.Hover.NormalColor =
+                    current ? VsCodeTheme.TabActiveBackground : VsCodeTheme.TabInactiveBackground;
+                row.Tab.Accent.SetActive(current);
+            }
+
+            RefreshClassRowDirtyDots();
+            RelayoutExplorer();
+            LayoutFileTabs();
+            RevealClassRow();
+        }
+
+        private ClassRow CreateClassRow(int i)
+        {
+            ClassRow row = new ClassRow();
+            RectTransform root = TopLeft(
+                _fileRow,
+                "Class Row " + i,
+                0f,
+                i * ClassRowHeight,
+                SidebarWidth,
+                ClassRowHeight);
+
+            Image background = root.gameObject.AddComponent<Image>();
+            background.color = Transparent;
+            background.sprite = null;
+            background.raycastTarget = true;
+
+            Button button = root.gameObject.AddComponent<Button>();
+            button.targetGraphic = background;
+            button.transition = Selectable.Transition.None;
+            button.navigation = new Navigation { mode = Navigation.Mode.None };
+            button.onClick.AddListener(() => SwitchToDefinition(row.Definition));
+
+            HoverTint hover = root.gameObject.AddComponent<HoverTint>();
+            hover.Target = background;
+            hover.NormalColor = background.color;
+            hover.HoverColor = VsCodeTheme.HoverBackground;
+
+            Image badge = CreateCSharpBadge(root, 22f, 7f, 15f);
+            badge.name = "Class Badge";
+
+            TextMeshProUGUI label = UiFactory.CreateText(
+                root,
+                "Class Name",
+                string.Empty,
+                VsCodeTheme.UiFont,
+                SidebarFont(12.5f),
+                VsCodeTheme.TextPrimary,
+                TextAlignmentOptions.Left);
+            PlaceLeft(label.rectTransform, 44f, 0f, SidebarWidth - 72f, ClassRowHeight);
+            label.overflowMode = TextOverflowModes.Ellipsis;
+
+            TextMeshProUGUI dirtyDot = UiFactory.CreateText(
+                root,
+                "Dirty Dot",
+                "●",
+                VsCodeTheme.UiFont,
+                SidebarFont(10f),
+                VsCodeTheme.Accent,
+                TextAlignmentOptions.Center);
+            PlaceRight(dirtyDot.rectTransform, 12f, 0f, 12f, ClassRowHeight);
+            dirtyDot.gameObject.SetActive(false);
+
+            row.Root = root;
+            row.Hover = hover;
+            row.Label = label;
+            row.DirtyDot = dirtyDot;
+            row.Tab = CreateFileTab(row);
+            return row;
+        }
+
+        private void RefreshClassRowDirtyDots()
+        {
+            for (int i = 0; i < _classRows.Count; i++)
+            {
+                ClassRow row = _classRows[i];
+                bool dirty = (row == _activeRow && _dirty) ||
+                    (row.Definition != null && _drafts.ContainsKey(row.Definition));
+                row.DirtyDot.gameObject.SetActive(dirty);
+                row.Tab.Dirty.SetActive(dirty);
+            }
+        }
+
+        private bool SwitchToDefinition(VZCodeCSharpExpression definition)
+        {
+            if (ReferenceEquals(definition, _expression))
+            {
+                if (_editor != null)
+                {
+                    _editor.Focus();
+                }
+
+                return true;
+            }
+
+            if (definition == null || _expression == null)
+            {
+                return false;
+            }
+
+            if (_editor != null)
+            {
+                _undoStates[_expression] = _editor.CaptureUndoState();
+                _views[_expression] = _editor.CaptureView();
+            }
+
+            CaptureCurrentDraft();
+            MarkDraftsDirty();
+            LoadExpressionState(definition, false, 1, true);
+            return true;
+        }
+
+        private void CaptureCurrentDraft()
+        {
+            if (_expression == null)
+            {
+                return;
+            }
+
+            string name = _nameInput == null ? string.Empty : _nameInput.text;
+            string className = _classInput == null ? string.Empty : _classInput.text;
+            string methodName = _methodInput == null ? string.Empty : _methodInput.text;
+            string code = _editor == null ? string.Empty : _editor.Text;
+            if (!HasChangedFromSaved())
+            {
+                return;
+            }
+
+            ExpressionDraft draft = new ExpressionDraft
+            {
+                Definition = _expression,
+                Name = name,
+                ClassName = className,
+                MethodName = methodName,
+                Code = code
+            };
+            if (DraftMatchesDefinition(draft, _expression))
+            {
+                _drafts.Remove(_expression);
+            }
+            else
+            {
+                _drafts[_expression] = draft;
+            }
+        }
+
+        private static bool DraftMatchesDefinition(
+            ExpressionDraft draft,
+            VZCodeCSharpExpression definition)
+        {
+            if (draft == null || definition == null)
+            {
+                return true;
+            }
+
+            string defName = string.IsNullOrEmpty(definition.Name)
+                ? VizzyBlockRegistration.CSharpExpressionDefaultName
+                : definition.Name;
+            string defClass = string.IsNullOrEmpty(definition.ClassName)
+                ? "MyExpression"
+                : definition.ClassName;
+            string defMethod = definition.MethodName ?? string.Empty;
+            string defCode = string.IsNullOrWhiteSpace(definition.Code)
+                ? BuildDefaultCode(defClass, defMethod)
+                : definition.Code;
+            string draftMethod = string.IsNullOrWhiteSpace(draft.MethodName)
+                ? string.Empty
+                : (NormalizeIdentifier(draft.MethodName, null) ?? string.Empty);
+            return string.Equals(draft.Name ?? string.Empty, defName, StringComparison.Ordinal) &&
+                   string.Equals(
+                       NormalizeIdentifier(draft.ClassName, "MyExpression"),
+                       defClass,
+                       StringComparison.Ordinal) &&
+                   string.Equals(draftMethod, defMethod, StringComparison.Ordinal) &&
+                   string.Equals(draft.Code ?? string.Empty, defCode, StringComparison.Ordinal);
+        }
+
+        private bool HasUnsavedChanges()
+        {
+            return _dirty || _drafts.Count > 0;
+        }
+
+        private string GetEffectiveName(VZCodeCSharpExpression definition)
+        {
+            if (definition == null)
+            {
+                return string.Empty;
+            }
+
+            if (ReferenceEquals(definition, _expression) && _nameInput != null)
+            {
+                return _nameInput.text ?? string.Empty;
+            }
+
+            ExpressionDraft draft;
+            if (_drafts.TryGetValue(definition, out draft))
+            {
+                return draft.Name ?? string.Empty;
+            }
+
+            return definition.Name ?? string.Empty;
+        }
+
+        private string GetEffectiveMethod(VZCodeCSharpExpression definition)
+        {
+            if (definition == null)
+            {
+                return string.Empty;
+            }
+
+            if (ReferenceEquals(definition, _expression) && _methodInput != null)
+            {
+                return _methodInput.text ?? string.Empty;
+            }
+
+            ExpressionDraft draft;
+            if (_drafts.TryGetValue(definition, out draft))
+            {
+                return draft.MethodName ?? string.Empty;
+            }
+
+            return definition.MethodName ?? string.Empty;
+        }
+
+        private string GetEffectiveCode(VZCodeCSharpExpression definition)
+        {
+            if (definition == null)
+            {
+                return string.Empty;
+            }
+
+            if (ReferenceEquals(definition, _expression) && _editor != null)
+            {
+                return _editor.Text ?? string.Empty;
+            }
+
+            ExpressionDraft draft;
+            if (_drafts.TryGetValue(definition, out draft))
+            {
+                return draft.Code ?? string.Empty;
+            }
+
+            return definition.Code ?? string.Empty;
+        }
+
+        private string MakeUniqueClassNameLocal(string requested)
+        {
+            string baseName = NormalizeIdentifier(requested, "MyExpression");
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<VZCodeCSharpExpression> definitions = GetDefinitionList();
+            for (int i = 0; i < definitions.Count; i++)
+            {
+                string name = GetEffectiveClassName(definitions[i]);
+                if (!string.IsNullOrEmpty(name))
+                {
+                    used.Add(name);
+                }
+            }
+
+            string candidate = baseName;
+            int suffix = 2;
+            while (used.Contains(candidate))
+            {
+                candidate = baseName + suffix;
+                suffix++;
+            }
+
+            return candidate;
+        }
+
+        private string MakeUniqueBlockNameLocal(string requested)
+        {
+            string baseName = string.IsNullOrWhiteSpace(requested) ? L.T("我的 C# 表达式", "My C# Expression") : requested.Trim();
+            HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            List<VZCodeCSharpExpression> definitions = GetDefinitionList();
+            for (int i = 0; i < definitions.Count; i++)
+            {
+                string name = GetEffectiveName(definitions[i]);
+                if (!string.IsNullOrEmpty(name))
+                {
+                    used.Add(name);
+                }
+            }
+
+            string candidate = baseName;
+            int suffix = 2;
+            while (used.Contains(candidate))
+            {
+                candidate = baseName + " " + suffix;
+                suffix++;
+            }
+
+            return candidate;
+        }
+
+        private VZCodeCSharpExpression CreateClassDefinition(
+            string blockName,
+            string className,
+            string methodName,
+            string code)
+        {
+            if (_onCreateDefinition == null)
+            {
+                ShowTransientStatus(L.T("当前环境不支持新建类。", "Cannot add classes here."), VsCodeTheme.StatusError, 3f);
+                return null;
+            }
+
+            VZCodeCSharpExpression created;
+            try
+            {
+                created = _onCreateDefinition(blockName, className, methodName, code);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[VZCode] Failed to create C# expression: " + ex);
+                ShowTransientStatus(L.T("新建类失败：", "Could not create class: ") + ex.Message, VsCodeTheme.StatusError, 4f);
+                return null;
+            }
+
+            if (created == null)
+            {
+                ShowTransientStatus(L.T("新建类失败。", "Could not create class."), VsCodeTheme.StatusError, 3f);
+            }
+
+            return created;
+        }
+
+        private void CreateClassInternal(string blockName, string className, string methodName, string code)
+        {
+            VZCodeCSharpExpression created = CreateClassDefinition(blockName, className, methodName, code);
+            if (created == null) return;
+
+            SwitchToDefinition(created);
+            MarkDraftsDirty();
+            ShowTransientStatus(
+                L.T("已新建类 ", "Created ") + GetEffectiveClassName(created),
+                VsCodeTheme.StatusSuccess,
+                2.5f);
+        }
+
+        private void CreateNewClass()
+        {
+            string className = MakeUniqueClassNameLocal("MyExpression");
+            string blockName = MakeUniqueBlockNameLocal(L.T("我的 C# 表达式", "My C# Expression"));
+            string methodName = "Evaluate";
+            CreateClassInternal(
+                blockName,
+                className,
+                methodName,
+                BuildDefaultCode(className, methodName));
+        }
+
+        private void OpenTemplatePicker()
+        {
+            OpenQuickOpen(QuickOpenMode.Templates);
+        }
+
+        private void CreateClassFromTemplate(CodeTemplate template)
+        {
+            if (template == null)
+            {
+                return;
+            }
+
+            string className = MakeUniqueClassNameLocal(template.SuggestedClassName);
+            string blockName = MakeUniqueBlockNameLocal(template.Title);
+            string methodName = "Evaluate";
+            string code = CodeTemplates.Render(template, className, methodName);
+            CreateClassInternal(blockName, className, methodName, code);
+        }
+
+        private void DuplicateCurrentClass()
+        {
+            if (_expression == null || _editor == null)
+            {
+                return;
+            }
+
+            string oldClass = GetIdentifierText(_classInput, "MyExpression");
+            string oldBlock = _nameInput == null ? string.Empty : _nameInput.text;
+            if (string.IsNullOrEmpty(oldBlock))
+            {
+                oldBlock = oldClass;
+            }
+
+            string newClass = MakeUniqueClassNameLocal(oldClass + "_Copy");
+            string newBlock = MakeUniqueBlockNameLocal(oldBlock + L.T(" 副本", " copy"));
+            string methodName = _methodInput == null ? string.Empty : _methodInput.text;
+            string code = _editor.Text ?? string.Empty;
+            if (!string.Equals(oldClass, newClass, StringComparison.Ordinal))
+            {
+                code = Regex.Replace(
+                    code,
+                    @"\b" + Regex.Escape(oldClass) + @"\b",
+                    newClass);
+            }
+
+            CreateClassInternal(newBlock, newClass, methodName, code);
+        }
+
+        private static ExtensionFilter[] CSharpFileFilter => new[]
+            { new ExtensionFilter(L.T("C# 源文件", "C# source"), "cs") };
+        private static readonly Encoding CSharpFileEncoding = new UTF8Encoding(false, true);
+
+        private void RunClassFileDialog(string operation, Action<string> select)
+        {
+            if (_confirmDialog != null || _editor == null || _expression == null) return;
+
+            HideSuggestions();
+            try
+            {
+                string startFolder = Directory.CreateDirectory(GetDataDirectory()).FullName;
+                select(startFolder);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[VZCode] " + operation + L.T("失败：", " failed: ") + ex);
+                ShowTransientStatus(operation + L.T("失败：", " failed: ") + ex.Message, VsCodeTheme.StatusError, 4f);
+            }
+            finally
+            {
+                if (this != null && _confirmDialog == null) RestoreEditorFocusAfterDialog();
+            }
+        }
+
+        private void ImportClassFromFile()
+        {
+            ImportClasses(false);
+        }
+
+        private void ImportClassesFromFolder()
+        {
+            ImportClasses(true);
+        }
+
+        private void ImportClasses(bool folder)
+        {
+            if (_onCreateDefinition == null)
+            {
+                ShowTransientStatus(L.T("当前打开方式不支持创建类。", "Cannot add classes from this view."), VsCodeTheme.StatusError, 3.5f);
+                return;
+            }
+
+            RunClassFileDialog(folder ? L.T("批量导入", "Import folder") : L.T("导入", "Import"), startFolder =>
+            {
+                string[] selection = folder
+                    ? StandaloneFileBrowser.OpenFolderPanel(L.T("选择要导入的 C# 文件夹", "Select a folder of C# files"), startFolder, false)
+                    : StandaloneFileBrowser.OpenFilePanel(L.T("导入 C# 文件", "Import C# file"), startFolder, CSharpFileFilter, false);
+                if (selection == null || selection.Length == 0 || string.IsNullOrWhiteSpace(selection[0])) return;
+
+                if (!folder)
+                {
+                    if (!IsCSharpFile(selection[0]))
+                    {
+                        ShowTransientStatus(L.T("请选择 .cs 文件。", "Select a .cs file."), VsCodeTheme.StatusError, 3f);
+                        return;
+                    }
+
+                    VZCodeCSharpExpression created = ImportClassFile(selection[0]);
+                    if (created != null)
+                    {
+                        SwitchToDefinition(created);
+                        ShowTransientStatus(L.T("已导入 ", "Imported ") + GetDefinitionFileName(created), VsCodeTheme.StatusSuccess, 3f);
+                    }
+                    return;
+                }
+
+                ImportFolderContents(selection[0]);
+            });
+        }
+
+        private void ImportFolderContents(string directory)
+        {
+            string[] files = Array.FindAll(
+                Directory.GetFiles(directory, "*", SearchOption.TopDirectoryOnly), IsCSharpFile);
+            if (files.Length == 0)
+            {
+                ShowTransientStatus(L.T("所选文件夹中没有 .cs 文件。", "No .cs files in this folder."), VsCodeTheme.StatusWarning, 3.5f);
+                return;
+            }
+
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            int imported = 0;
+            VZCodeCSharpExpression last = null;
+            foreach (string file in files)
+            {
+                try
+                {
+                    VZCodeCSharpExpression created = ImportClassFile(file);
+                    if (created == null) continue;
+                    last = created;
+                    imported++;
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogWarning(L.T("[VZCode] 跳过 ", "[VZCode] Skipped ") + file + "：" + ex.Message);
+                }
+            }
+
+            // Each definition is already in the program. Rebuild the editor only once.
+            if (last != null) SwitchToDefinition(last);
+            int skipped = files.Length - imported;
+            ShowTransientStatus(L.T("已导入 ", "Imported ") + imported + L.T(" 个类", imported == 1 ? " class" : " classes") + (skipped > 0 ? L.T("，跳过 ", ", skipped ") + skipped + L.T(" 个", "") : ""),
+                skipped > 0 ? VsCodeTheme.StatusWarning : VsCodeTheme.StatusSuccess, 4f);
+        }
+
+        private static bool IsCSharpFile(string path)
+        {
+            return string.Equals(Path.GetExtension(path), ".cs", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private VZCodeCSharpExpression ImportClassFile(string file)
+        {
+            string code = File.ReadAllText(file, CSharpFileEncoding);
+            OutlineEntry classEntry;
+            OutlineEntry methodEntry;
+            FindClassAndMethodEntries(CodeOutline.Parse(code), out classEntry, out methodEntry);
+            if (classEntry == null)
+            {
+                throw new InvalidDataException(Path.GetFileName(file) + L.T(" 中没有找到类定义。", " contains no class definition."));
+            }
+
+            string className = MakeUniqueClassNameLocal(classEntry.Name);
+            if (!string.Equals(className, classEntry.Name, StringComparison.Ordinal))
+            {
+                code = Regex.Replace(code, @"\b" + Regex.Escape(classEntry.Name) + @"\b", className);
+            }
+
+            return CreateClassDefinition(MakeUniqueBlockNameLocal(className), className,
+                methodEntry == null ? string.Empty : methodEntry.Name, code);
+        }
+
+        private void ExportCurrentClass()
+        {
+            RunClassFileDialog(L.T("导出", "Export"), startFolder =>
+            {
+                string defaultName = SanitizeFileName(GetEffectiveClassName(_expression));
+                string path = StandaloneFileBrowser.SaveFilePanel(
+                    L.T("导出 C# 文件", "Export C# file"), startFolder, defaultName, CSharpFileFilter);
+                if (string.IsNullOrWhiteSpace(path)) return;
+
+                // The Windows save dialog adds .cs and confirms overwrites. If a backend
+                // returns a bare name, the appended path was never confirmed by the user.
+                string code = _editor.Text ?? string.Empty;
+                if (!Path.HasExtension(path))
+                {
+                    path += ".cs";
+                    if (File.Exists(path))
+                    {
+                        ShowConfirmationDialog(L.T("覆盖已有文件 ", "Overwrite ") + Path.GetFileName(path) + L.T(" 吗？", "?"),
+                            L.T("覆盖", "Overwrite"), L.T("取消", "Cancel"), true, () => WriteClassFile(path, code));
+                        return;
+                    }
+                }
+
+                if (!IsCSharpFile(path))
+                {
+                    ShowTransientStatus(L.T("请使用 .cs 文件扩展名。", "Use the .cs extension."), VsCodeTheme.StatusError, 3f);
+                    return;
+                }
+
+                WriteClassFile(path, code);
+            });
+        }
+
+        private void WriteClassFile(string path, string code)
+        {
+            File.WriteAllText(path, code, CSharpFileEncoding);
+            ShowTransientStatus(L.T("已导出 ", "Exported ") + Path.GetFileName(path), VsCodeTheme.StatusSuccess, 3f);
+        }
+
+        private void OpenDataFolder()
+        {
+            try
+            {
+                OpenFolderInExplorer(GetDataDirectory());
+            }
+            catch (Exception ex)
+            {
+                ShowTransientStatus(
+                    L.T("打开数据文件夹失败：", "Could not open data folder: ") + ex.Message,
+                    VsCodeTheme.StatusError,
+                    3.5f);
+            }
+        }
+
+        private static void OpenFolderInExplorer(string dir)
+        {
+            Directory.CreateDirectory(dir);
+            Application.OpenURL(new Uri(dir).AbsoluteUri);
+        }
+
+        private void DeleteCurrentClass()
+        {
+            if (_onDeleteDefinition == null || _expression == null)
+            {
+                return;
+            }
+
+            List<VZCodeCSharpExpression> definitions = GetDefinitionList();
+            if (definitions.Count <= 1)
+            {
+                ShowTransientStatus(L.T("至少保留一个 C# 表达式。", "Keep at least one C# expression."), VsCodeTheme.StatusError, 3f);
+                return;
+            }
+
+            string className = GetEffectiveClassName(_expression);
+            if (string.IsNullOrEmpty(className))
+            {
+                className = L.T("当前类", "Current class");
+            }
+
+            ShowConfirmationDialog(
+                L.T("确定删除类 “", "Delete class “") + className + L.T("” 吗？\n\n", "”?\n\n") +
+                L.T("删除会立即从 Vizzy 中移除该类和对应方块（可用 Vizzy 撤销），", "This removes the class and its block immediately. You can undo this in Vizzy. ") +
+                L.T("该类未保存的修改也会丢弃。\n若它正被其他类调用，则不会删除。", "Unsaved edits to this class will be lost.\nRemove any calls to it first."),
+                L.T("删除", "Delete"),
+                L.T("取消", "Cancel"),
+                true,
+                DeleteCurrentClassNow);
+        }
+
+        private void DeleteCurrentClassNow()
+        {
+            if (_onDeleteDefinition == null || _expression == null)
+            {
+                return;
+            }
+
+            VZCodeCSharpExpression target = _expression;
+            string error = _onDeleteDefinition(target);
+            if (!string.IsNullOrEmpty(error))
+            {
+                ShowTransientStatus(error, VsCodeTheme.StatusError, 4f);
+                return;
+            }
+
+            _drafts.Remove(target);
+            _undoStates.Remove(target);
+            _views.Remove(target);
+            _expression = null;
+            List<VZCodeCSharpExpression> remaining = GetDefinitionList();
+            if (remaining.Count == 0)
+            {
+                Close();
+                return;
+            }
+
+            LoadExpressionState(remaining[0], false, 1, false);
+            MarkDraftsDirty();
+            ShowTransientStatus(
+                L.T("已删除类 ", "Deleted ") + target.ClassName,
+                VsCodeTheme.StatusSuccess,
+                2.5f);
+        }
+
+        private bool ShowConfirmationDialog(
+            string message,
+            string okayText,
+            string cancelText,
+            bool danger,
+            Action onOkay)
+        {
+            if (_confirmDialog != null)
+            {
+                return false;
+            }
+
+            ModApi.Ui.MessageDialogScript dialog;
+            try
+            {
+                dialog = Game.Instance.UserInterface.CreateMessageDialog(
+                    MessageDialogType.OkayCancel,
+                    null);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[VZCode] Failed to show confirmation dialog: " + ex);
+                ShowTransientStatus(
+                    L.T("无法打开确认对话框：", "Could not open confirmation: ") + ex.Message,
+                    VsCodeTheme.StatusError,
+                    4f);
+                return false;
+            }
+
+            if (dialog == null)
+            {
+                return false;
+            }
+
+            _confirmDialog = dialog;
+            _focusCountdown = 0;
+            HideSuggestions();
+            dialog.MessageText = message;
+            dialog.OkayButtonText = okayText;
+            dialog.CancelButtonText = cancelText;
+            dialog.UseDangerButtonStyle = danger;
+            dialog.OkayClicked += delegate(ModApi.Ui.MessageDialogScript d)
+            {
+                if (ReferenceEquals(_confirmDialog, d))
+                {
+                    _confirmDialog = null;
+                }
+
+                d.Close();
+                if (this != null)
+                {
+                    try
+                    {
+                        if (onOkay != null)
+                        {
+                            onOkay();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.LogError("[VZCode] Confirmed action failed: " + ex);
+                        ShowTransientStatus(
+                            L.T("操作失败：", "Action failed: ") + ex.Message,
+                            VsCodeTheme.StatusError,
+                            4f);
+                    }
+
+                    if (this != null)
+                    {
+                        RestoreEditorFocusAfterDialog();
+                    }
+                }
+            };
+            dialog.CancelClicked += delegate(ModApi.Ui.MessageDialogScript d)
+            {
+                if (ReferenceEquals(_confirmDialog, d))
+                {
+                    _confirmDialog = null;
+                }
+
+                d.Close();
+                if (this != null)
+                {
+                    RestoreEditorFocusAfterDialog();
+                }
+            };
+            dialog.Closed += delegate(IDialog closed)
+            {
+                if (ReferenceEquals(_confirmDialog, dialog))
+                {
+                    _confirmDialog = null;
+                }
+            };
+            return true;
+        }
+
+        private void RestoreEditorFocusAfterDialog()
+        {
+            UpdateUndoRedoButtons();
+            if (_findVisible)
+            {
+                FocusAuxInput(
+                    _findReplaceVisible ? _replaceInput : _findInput,
+                    false);
+            }
+            else
+            {
+                _focusCountdown = 1;
+            }
+        }
+
+        private static void FindClassAndMethodEntries(
+            List<OutlineEntry> outline,
+            out OutlineEntry classEntry,
+            out OutlineEntry methodEntry)
+        {
+            classEntry = null;
+            methodEntry = null;
+            for (int i = 0; i < outline.Count; i++)
+            {
+                if (classEntry == null && outline[i].Kind == OutlineKind.Class)
+                {
+                    classEntry = outline[i];
+                }
+                else if (classEntry != null &&
+                         methodEntry == null &&
+                         outline[i].Kind == OutlineKind.Method &&
+                         !string.Equals(
+                             outline[i].Name,
+                             classEntry.Name,
+                             StringComparison.Ordinal))
+                {
+                    methodEntry = outline[i];
+                }
+            }
+        }
+
+        private void MarkDraftsDirty()
+        {
+            _draftsFileDirty = true;
+        }
+
+        /// <summary>
+        /// Keep editor files and telemetry in this mod's own DesignerTools directory.
+        /// </summary>
+        private static string GetDataDirectory()
+        {
+            return Path.Combine(
+                Application.persistentDataPath,
+                "UserData",
+                "DesignerTools",
+                "VZCode");
+        }
+
+        private string GetDraftsFilePath()
+        {
+            return Path.Combine(GetDataDirectory(), "drafts", _draftScope + ".txt");
+        }
+
+        private static string DraftOrigin(VZCodeCSharpExpression definition)
+        {
+            return EditorDraftStore.Key(definition.Name, definition.ClassName, definition.MethodName, definition.Code);
+        }
+
+        private static void EnsureDataDirectories()
+        {
+            try
+            {
+                Directory.CreateDirectory(GetDataDirectory());
+                Directory.CreateDirectory(GetTelemetryDirectory());
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[VZCode] Failed to create data directories: " + ex.Message);
+            }
+        }
+
+        private StoredDraft CaptureCurrentStoredDraft()
+        {
+            if (_expression == null)
+            {
+                return null;
+            }
+
+            string name = _nameInput == null ? string.Empty : _nameInput.text;
+            string className = _classInput == null ? string.Empty : _classInput.text;
+            string methodName = _methodInput == null ? string.Empty : _methodInput.text;
+            string code = _editor == null ? string.Empty : _editor.Text;
+            ExpressionDraft probe = new ExpressionDraft
+            {
+                Definition = _expression,
+                Name = name,
+                ClassName = className,
+                MethodName = methodName,
+                Code = code
+            };
+            if (DraftMatchesDefinition(probe, _expression))
+            {
+                return null;
+            }
+
+            return new StoredDraft
+            {
+                Origin = DraftOrigin(_expression),
+                BlockName = name,
+                ClassName = className,
+                MethodName = methodName,
+                Code = code
+            };
+        }
+
+        private void SaveDraftsToDisk()
+        {
+            _draftsFileDirty = false;
+            _lastDraftAutosaveTime = Time.unscaledTime;
+            if (string.IsNullOrEmpty(_draftScope)) return;
+            try
+            {
+                List<StoredDraft> stored = new List<StoredDraft>();
+                StoredDraft current = CaptureCurrentStoredDraft();
+                if (current != null)
+                {
+                    stored.Add(current);
+                }
+
+                foreach (KeyValuePair<VZCodeCSharpExpression, ExpressionDraft> pair in _drafts)
+                {
+                    if (ReferenceEquals(pair.Key, _expression))
+                    {
+                        continue;
+                    }
+
+                    ExpressionDraft draft = pair.Value;
+                    if (draft == null || DraftMatchesDefinition(draft, pair.Key))
+                    {
+                        continue;
+                    }
+
+                    stored.Add(new StoredDraft
+                    {
+                        Origin = DraftOrigin(pair.Key),
+                        BlockName = draft.Name,
+                        ClassName = draft.ClassName,
+                        MethodName = draft.MethodName,
+                        Code = draft.Code
+                    });
+                }
+
+                string path = GetDraftsFilePath();
+                if (stored.Count == 0)
+                {
+                    if (File.Exists(path))
+                    {
+                        File.Delete(path);
+                    }
+
+                    return;
+                }
+
+                EditorDraftStore.Write(path, _draftScope, stored);
+            }
+            catch (Exception ex)
+            {
+                _draftsFileDirty = true;
+                Debug.LogWarning("[VZCode] Failed to save editor drafts: " + ex.Message);
+            }
+        }
+
+        private void ClearDraftsFile()
+        {
+            _draftsFileDirty = false;
+            if (string.IsNullOrEmpty(_draftScope)) return;
+            try
+            {
+                string path = GetDraftsFilePath();
+                if (File.Exists(path))
+                {
+                    File.Delete(path);
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private int RestoreDraftsFromDisk()
+        {
+            if (string.IsNullOrEmpty(_draftScope)) return 0;
+            try
+            {
+                string path = GetDraftsFilePath();
+                if (!File.Exists(path))
+                {
+                    return 0;
+                }
+
+                string text = File.ReadAllText(path, Encoding.UTF8);
+                List<StoredDraft> stored = EditorDraftStore.Deserialize(_draftScope, text);
+                if (stored.Count == 0)
+                {
+                    return 0;
+                }
+
+                var originals = new Dictionary<string, VZCodeCSharpExpression>(StringComparer.Ordinal);
+                foreach (var candidate in GetDefinitionList())
+                {
+                    string key = DraftOrigin(candidate);
+                    // An ambiguous match is unsafe, even within a single program.
+                    originals[key] = originals.ContainsKey(key) ? null : candidate;
+                }
+
+                int restored = 0;
+                foreach (StoredDraft item in stored)
+                {
+                    VZCodeCSharpExpression definition;
+                    if (!originals.TryGetValue(item.Origin, out definition) || definition == null) continue;
+                    originals.Remove(item.Origin);
+                    ExpressionDraft draft = new ExpressionDraft
+                    {
+                        Definition = definition,
+                        Name = item.BlockName,
+                        ClassName = item.ClassName,
+                        MethodName = item.MethodName,
+                        Code = item.Code
+                    };
+                    if (DraftMatchesDefinition(draft, definition))
+                    {
+                        continue;
+                    }
+
+                    _drafts[definition] = draft;
+                    restored++;
+                }
+
+                return restored;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[VZCode] Failed to restore editor drafts: " + ex.Message);
+                return 0;
+            }
+        }
+
+        private void RefreshOutlineFromCode()
+        {
+            _outlineDirty = false;
+            string code = _editor == null ? string.Empty : _editor.Text;
+            List<OutlineEntry> parsed = CodeOutline.Parse(code);
+            if (parsed.Count == 0)
+            {
+                string fallbackClass = GetIdentifierText(_classInput, "MyExpression");
+                parsed.Add(new OutlineEntry(
+                    OutlineKind.Class,
+                    fallbackClass,
+                    0,
+                    code.Length,
+                    0,
+                    1,
+                    1,
+                    0));
+            }
+
+            bool structural = OutlineStructureMatches(_outlineEntries, parsed);
+            _outlineEntries.Clear();
+            _outlineEntries.AddRange(parsed);
+            if (!structural)
+            {
+                RebuildOutlineRows();
+            }
+            else
+            {
+                UpdateOutlineCurrent();
+            }
+        }
+
+        private static bool OutlineStructureMatches(
+            List<OutlineEntry> current,
+            List<OutlineEntry> parsed)
+        {
+            if (current.Count != parsed.Count)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < current.Count; i++)
+            {
+                if (current[i].Kind != parsed[i].Kind ||
+                    current[i].Depth != parsed[i].Depth ||
+                    !string.Equals(current[i].Name, parsed[i].Name, StringComparison.Ordinal))
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private void RebuildOutlineRows()
+        {
+            if (_outlineContent == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < _outlineRowNodes.Count; i++)
+            {
+                OutlineRowNode node = _outlineRowNodes[i];
+                if (node.Root != null)
+                {
+                    node.Root.gameObject.SetActive(false);
+                    Destroy(node.Root.gameObject);
+                }
+            }
+
+            _outlineRowNodes.Clear();
+            _outlineCurrentIndex = -1;
+            float y = 0f;
+            for (int i = 0; i < _outlineEntries.Count; i++)
+            {
+                OutlineEntry entry = _outlineEntries[i];
+                bool isClass = entry.Kind == OutlineKind.Class;
+                float indent = Mathf.Min(4, Mathf.Max(0, entry.Depth)) * 12f;
+                int capturedIndex = i;
+                TextMeshProUGUI label = CreateSymbolRow(
+                    _outlineContent,
+                    y,
+                    isClass ? VsCodeTheme.CodeType : VsCodeTheme.CodeFunction,
+                    isClass ? "C" : "M",
+                    entry.Name,
+                    () => JumpToOutlineEntry(capturedIndex),
+                    indent);
+                if (label != null)
+                {
+                    label.overflowMode = TextOverflowModes.Ellipsis;
+                }
+
+                _outlineRowNodes.Add(new OutlineRowNode
+                {
+                    Root = label == null ? null : label.transform.parent as RectTransform,
+                    Label = label
+                });
+                y += 23f;
+            }
+
+            float height = _outlineEntries.Count * 23f;
+            if (_outlineSection != null)
+            {
+                _outlineSection.ContentHeight = height;
+                if (_outlineSection.Content != null)
+                {
+                    _outlineSection.Content.sizeDelta = new Vector2(SidebarWidth, height);
+                }
+            }
+
+            RelayoutExplorer();
+            UpdateOutlineCurrent();
+        }
+
+        private void UpdateOutlineCurrent()
+        {
+            int current = -1;
+            if (_editor != null && _outlineEntries.Count > 0)
+            {
+                OutlineEntry entry = CodeOutline.FindMethodAt(_outlineEntries, _editor.CaretPosition);
+                if (entry != null)
+                {
+                    current = _outlineEntries.IndexOf(entry);
+                }
+            }
+
+            if (current == _outlineCurrentIndex)
+            {
+                return;
+            }
+
+            _outlineCurrentIndex = current;
+            for (int i = 0; i < _outlineRowNodes.Count; i++)
+            {
+                OutlineRowNode node = _outlineRowNodes[i];
+                if (node.Label == null)
+                {
+                    continue;
+                }
+
+                bool active = i == current;
+                node.Label.color = active ? VsCodeTheme.TextBright : VsCodeTheme.TextPrimary;
+                node.Label.fontStyle = active ? FontStyles.Bold : FontStyles.Normal;
+            }
+        }
+
+        private void JumpToOutlineEntry(int index)
+        {
+            if (_editor == null || index < 0 || index >= _outlineEntries.Count)
+            {
+                return;
+            }
+
+            OutlineEntry entry = _outlineEntries[index];
+            HideSuggestions();
+            _editor.JumpToPosition(entry.NameStart);
+            _focusCountdown = 1;
+        }
+
+        private void UpdateBreadcrumb()
+        {
+            if (_breadcrumbText == null)
+            {
+                return;
+            }
+
+            string className = GetIdentifierText(_classInput, "MyExpression");
+            string fileName = SanitizeFileName(className) + ".cs";
+            string currentMethod = _outlineCurrentIndex >= 0 && _outlineCurrentIndex < _outlineEntries.Count
+                ? _outlineEntries[_outlineCurrentIndex].Name
+                : null;
+
+            string text = L.T("C# 表达式  › ", "C# Expressions  › ") + fileName + "  ›  " + className;
+            if (!string.IsNullOrEmpty(currentMethod))
+            {
+                text += "  ›  " + currentMethod;
+            }
+
+            if (!string.Equals(_breadcrumbText.text, text, StringComparison.Ordinal))
+            {
+                _breadcrumbText.text = text;
             }
         }
 
@@ -1053,705 +2426,140 @@ namespace Assets.Scripts.Vizzy
             return baseSize;
         }
 
-        private void BuildTutorialOverlay()
-        {
-            _tutorialOverlay = UiFactory.CreateRect("Tutorial Overlay", _body);
-            _tutorialOverlay.anchorMin = Vector2.zero;
-            _tutorialOverlay.anchorMax = Vector2.one;
-            _tutorialOverlay.offsetMin = new Vector2(ActivityBarWidth, 0f);
-            _tutorialOverlay.offsetMax = Vector2.zero;
-
-            Image background = _tutorialOverlay.gameObject.AddComponent<Image>();
-            background.color = VsCodeTheme.EditorBackground;
-            background.sprite = null;
-            background.raycastTarget = true;
-
-            RectTransform header = UiFactory.CreateRect("Tutorial Header", _tutorialOverlay);
-            header.anchorMin = new Vector2(0f, 1f);
-            header.anchorMax = new Vector2(1f, 1f);
-            header.pivot = new Vector2(0.5f, 1f);
-            header.offsetMin = new Vector2(0f, -52f);
-            header.offsetMax = Vector2.zero;
-
-            Image headerBackground = header.gameObject.AddComponent<Image>();
-            headerBackground.color = VsCodeTheme.TitleBarBackground;
-            headerBackground.sprite = null;
-            headerBackground.raycastTarget = true;
-
-            TextMeshProUGUI title = UiFactory.CreateText(
-                header,
-                "Tutorial Title",
-                "C# 表达式教程",
-                VsCodeTheme.UiFont,
-                18f,
-                VsCodeTheme.TextBright,
-                TextAlignmentOptions.Left);
-            PlaceLeft(title.rectTransform, 20f, 0f, 500f, 52f);
-            title.fontStyle = FontStyles.Bold;
-
-            Button close = UiFactory.CreateButton(
-                header,
-                "Tutorial Close",
-                "返回编辑器",
-                VsCodeTheme.UiFont,
-                12f,
-                VsCodeTheme.StrongBorder,
-                VsCodeTheme.Scale(VsCodeTheme.StrongBorder, 1.25f),
-                VsCodeTheme.TextBright,
-                ShowEditorView);
-            RectTransform closeRect = close.GetComponent<RectTransform>();
-            closeRect.anchorMin = new Vector2(1f, 0.5f);
-            closeRect.anchorMax = new Vector2(1f, 0.5f);
-            closeRect.pivot = new Vector2(1f, 0.5f);
-            closeRect.anchoredPosition = new Vector2(-16f, 0f);
-            closeRect.sizeDelta = new Vector2(118f, 30f);
-
-            RectTransform content;
-            CreateScrollArea(_tutorialOverlay, 64f, 12f, out content);
-
-            TextMeshProUGUI text = UiFactory.CreateText(
-                content,
-                "Tutorial Body",
-                BuildTutorialText(),
-                VsCodeTheme.UiFont,
-                14f,
-                VsCodeTheme.TextPrimary,
-                TextAlignmentOptions.TopLeft);
-            text.enableWordWrapping = true;
-            // Generic C# syntax (IReadOnlyList<ExpressionListItem>) must be shown literally,
-            // so the tutorial body must not be parsed as rich text.
-            text.richText = false;
-            text.margin = new Vector4(22f, 10f, 22f, 16f);
-
-            _tutorialOverlay.gameObject.SetActive(false);
-        }
-
-        private static string BuildTutorialText()
-        {
-            return
-@"C# 表达式教程
-Vz 函数全表：43 个函数，每个函数都配一段可直接运行的 C# 示例
-
-
-【0. 示例外壳】
-下面所有示例都写进入口方法。新建""我的 C# 表达式""时自带这段模板：
-
-    using System;
-    using System.Collections.Generic;
-    using Assets.Scripts.Vizzy;
-    using ModApi.Craft.Program;
-    using UnityEngine;
-
-    public sealed class MyExpression
-    {
-        public double Evaluate(IThreadContext ctx)
-        {
-            // 把示例复制到这里
-            return 0.0;
-        }
-    }
-
-
-【1. 数字变量：Vz.GetVariable / Vz.Get / Vz.Set】
-
-    // 读取变量对象：数字、文本、向量、列表都用它
-    Variable v = Vz.GetVariable(ctx, ""x"");
-    double n = v.Value.NumberValue;
-    string s = v.Value.TextValue;
-    Vector3d p = v.Value.VectorValue;
-
-    // 读取数字变量
-    double x = Vz.Get(ctx, ""x"");
-
-    // 写入数字变量
-    Vz.Set(ctx, ""x"", 42.0);
-
-    // 读改写：每帧加 1
-    Vz.Set(ctx, ""x"", Vz.Get(ctx, ""x"") + 1.0);
-
-    // Get / Set 先找当前调用栈里的本地变量，
-    // 没有同名本地变量时才用（或新建）全局变量。
-
-
-【2. 文本变量：Vz.GetText / Vz.SetText】
-
-    string msg = Vz.GetText(ctx, ""msg"");
-    Vz.SetText(ctx, ""msg"", ""hello"");
-
-    // 读出来再拼回去
-    Vz.SetText(ctx, ""msg"", Vz.GetText(ctx, ""msg"") + ""!"");
-
-
-【3. 向量变量：Vz.GetVector / Vz.SetVector】
-
-    Vector3d target = Vz.GetVector(ctx, ""target"");
-    Vz.SetVector(ctx, ""target"", new Vector3d(0.0, 1000.0, 0.0));
-
-    // 和载具当前位置算距离
-    Vector3d here = ctx.Craft.CraftScript.FramePosition;
-    double distance = (target - here).magnitude;
-
-
-【4. 列表变量：Vz.GetList / GetMutableList / SetList】
-
-    // 只读访问：IReadOnlyList 只能读，不能 Add/Remove/改元素
-    IReadOnlyList<ExpressionListItem> items = Vz.GetList(ctx, ""items"");
-    double sum = 0.0;
-    for (int i = 0; i < items.Count; i++)
-    {
-        sum += items[i].NumberValue;
-    }
-    Debug.Log(""sum = "" + sum);
-
-    // 原地修改：GetMutableList 返回真正的 List，改完必须 MarkListModified
-    List<ExpressionListItem> mutable = Vz.GetMutableList(ctx, ""items"");
-    mutable[0] = 42.0;                 // 改元素（数字）
-    mutable.Add(""text"");               // 追加文本
-    mutable.RemoveAt(mutable.Count - 1);
-    Vz.MarkListModified(ctx, ""items"");
-
-    // 或者用封装好的单步操作（会自动标记已修改）
-    Vz.AddListItem(ctx, ""items"", 1.0);
-    Vz.InsertListItem(ctx, ""items"", 0, ""first"");
-    Vz.SetListItem(ctx, ""items"", 0, new Vector3d(0, 0, 1));
-    Vz.RemoveListItemAt(ctx, ""items"", 0);
-    int count = Vz.GetListCount(ctx, ""items"");
-    ExpressionListItem first = Vz.GetListItem(ctx, ""items"", 0);
-    Vz.ClearList(ctx, ""items"");
-
-    // 整体替换：先构造再整体写入
-    List<ExpressionListItem> output = new List<ExpressionListItem>();
-    output.Add(1.0);                    // 数字
-    output.Add(""text"");                 // 文本
-    output.Add(new Vector3d(0, 0, 1));  // 向量
-    Vz.SetList(ctx, ""items"", output);
-
-    // ExpressionListItem 可以从 double / string / bool / Vector3d 隐式转换，
-    // 所以 Add / Set 时可以直接传 1.0、""text"" 这类值。
-
-
-【5. 全局变量：Vz.GetGlobal / Vz.SetGlobal / Vz.GetGlobalText / Vz.SetGlobalText】
-
-    double total = Vz.GetGlobal(ctx, ""total"");
-    Vz.SetGlobal(ctx, ""total"", total + 1.0);
-
-    string pilot = Vz.GetGlobalText(ctx, ""pilot"");
-    Vz.SetGlobalText(ctx, ""pilot"", ""Jeb"");
-
-    // 全局变量在所有表达式、所有帧之间共享，
-    // 适合做跨帧计数、模式开关、状态标记。
-
-
-【6. 调用其它表达式：Vz.Call / Vz.CallNumber】
-
-    // 完整结果：还能取 TextValue / VectorValue / BoolValue
-    ExpressionResult result = Vz.Call(ctx, ""A"");
-    double n = result.NumberValue;
-
-    // 只要数字结果
-    double value = Vz.CallNumber(ctx, ""A"");
-
-    // ""A"" 是表达式块的名称（BLOCK NAME），不是类名。
-    // 块名不存在时 Vz.Call 会抛 ArgumentException。
-
-
-【7. Vz 函数速查】
-
-    Vz.GetVariable(ctx, ""x"")          读变量对象 Variable
-    Vz.Get(ctx, ""x"")                  读数字
-    Vz.Set(ctx, ""x"", 1.0)             写数字
-    Vz.GetText(ctx, ""x"")              读文本
-    Vz.SetText(ctx, ""x"", ""hi"")        写文本
-    Vz.GetVector(ctx, ""x"")            读向量
-    Vz.SetVector(ctx, ""x"", v)         写向量
-    Vz.GetList(ctx, ""x"")              读列表（只读 IReadOnlyList）
-    Vz.GetMutableList(ctx, ""x"")       读列表（可修改 List）
-    Vz.MarkListModified(ctx, ""x"")     原地修改后标记
-    Vz.GetListCount(ctx, ""x"")         列表长度
-    Vz.GetListItem(ctx, ""x"", 0)       读一个元素
-    Vz.AddListItem(ctx, ""x"", 1.0)     追加元素
-    Vz.InsertListItem(ctx, ""x"", 0, 1.0)  插入元素
-    Vz.SetListItem(ctx, ""x"", 0, 1.0)  修改元素
-    Vz.RemoveListItemAt(ctx, ""x"", 0)  删除元素
-    Vz.ClearList(ctx, ""x"")            清空列表
-    Vz.SetList(ctx, ""x"", list)        整体替换列表
-    Vz.Call(ctx, ""A"")                 调用表达式，返回 ExpressionResult
-    Vz.CallNumber(ctx, ""A"")           调用表达式，返回 double
-    Vz.GetGlobal(ctx, ""x"")            读全局数字
-    Vz.SetGlobal(ctx, ""x"", 1.0)       写全局数字
-    Vz.GetGlobalText(ctx, ""x"")        读全局文本
-    Vz.SetGlobalText(ctx, ""x"", ""hi"")  写全局文本
-    Vz.SetTargetNode(ctx, ""name"")     按名称设置导航目标
-    Vz.SetTargetVector(ctx, v)          按坐标设置导航目标
-    Vz.LockHeading(ctx, v)              锁定航向到方向
-    Vz.LockHeadingToward(ctx, point)    锁定航向朝向坐标点
-    Vz.LockCurrentHeading(ctx)          锁定当前航向
-    Vz.UnlockHeading(ctx)               解锁航向
-    Vz.SetNavPitch(ctx, 45.0)           设置导航球俯仰角（度）
-    Vz.SetNavHeading(ctx, 90.0)         设置导航球航向角（度）
-    Vz.LockHeadingAngles(ctx, 45, 90)   同时设置俯仰角和航向角
-    Vz.WaitUntil(ctx, cond)             条件不成立时等待（返回 false）
-    Vz.WaitFrame(ctx)                   等待零秒（让出一帧）
-    Vz.WaitSeconds(ctx, 2.0)            等待 N 秒（0 等于一帧）
-    Vz.Once(ctx, ""key"")                 一次性执行（同 key 只 true 一次）
-    Vz.ResetOnce(ctx, ""key"")            重置一次性标记
-    Vz.ResetAllOnce(ctx)                重置全部一次性标记
-    Vz.DisplayMessage(ctx, ""hi"", 2.0)  屏幕顶部显示消息
-    Vz.LogMessage(ctx, ""hi"")           写入部件本地日志
-    Vz.LogFlight(ctx, ""hi"")            飞行日志新增一条
-    Vz.LogFlightUpdate(ctx, ""k"", ""hi"")  飞行日志按 key 覆盖更新
-    Vz.GetPidPitch(ctx)                 读俯仰 PID（P,I,D）
-    Vz.GetPidRoll(ctx)                  读滚转 PID（P,I,D）
-    Vz.SetPidPitch(ctx, 1, 0, 0.1)      写俯仰 PID（P,I,D）
-    Vz.SetPidRoll(ctx, 1, 0, 0.1)       写滚转 PID（P,I,D）
-    Vz.LatLongToPci(ctx, lat, lon, agl) 经纬高 → PCI 位置
-    Vz.LatLongAslToPci(ctx, lat, lon, asl)  经纬高(ASL) → PCI
-    Vz.PciToLatLong(ctx, pci)           PCI → (纬度, 经度, 离地高)
-    Vz.PciToLatLongAsl(ctx, pci)        PCI → (纬度, 经度, 海拔)
-    Vz.LocalVectorToPci(ctx, v)         局部方向 → PCI 方向
-    Vz.PciVectorToLocal(ctx, v)         PCI 方向 → 局部方向
-    Vz.LocalPointToPci(ctx, p)          局部点 → PCI 位置
-    Vz.PciPointToLocal(ctx, p)          PCI 位置 → 局部点
-
-
-【8. 调用表达式并传参】
-局部变量就是参数：压栈、建变量、调用、弹栈。
-
-    ctx.PushStackFrame(null);
-    try
-    {
-        ctx.CreateLocalVariable(""a"").Value.NumberValue = 10.0;
-        ctx.CreateLocalVariable(""b"").Value.NumberValue = 2.0;
-        return Vz.CallNumber(ctx, ""A"");
-    }
-    finally
-    {
-        ctx.PopStackFrame();
-    }
-
-被调用的 A 里用 Vz.Get(ctx, ""a"") 就能读到 10.0。
-
-
-【9. 类之间直接调用】
-程序里所有 C# 表达式会一起编译，B 可以直接使用 A 的类型：
-
-    // A 的 public 静态方法
-    double v1 = A.Add(1.0, 2.0);
-
-    // A 的 public 实例方法
-    A a = new A();
-    double v2 = a.Add(1.0, 2.0);
-
-A 的入口方法可以留空，当作工具类使用；
-类和被调用的方法都必须是 public。
-
-
-【10. 方形调用块】
-自定义分类顶部有一个空的方形块：执行 [空槽]。
-把圆形类块拖进空槽，运行完这个类后继续下一行；
-空槽里也可以放一个写着类名或块名的文本。
-
-
-【11. Vizzy 原生积木和 C# 的关系】
-原生 Vizzy 积木（事件、循环、等待、设置输入等）不是 C# 类，
-不能在 C# 里 new 出来，两者通过变量传递数据：
-
-    积木写入变量  ->  C# 用 Vz.Get / Vz.GetText 等读取
-    C# 写入变量  ->  积木用变量积木读取
-    载具动作      ->  直接用 ctx.Craft 的接口（见下面几节）
-    导航球角度    ->  Vz.SetNavPitch / SetNavHeading / LockHeadingAngles（见 19）
-    等待条件      ->  Vz.WaitUntil（见 20）
-    三种消息      ->  Vz.DisplayMessage / Vz.LogMessage / Vz.LogFlight（见 21）
-
-
-【12. 常用载具数据】
-左侧「代码片段 → 载具信息」列出了全部载具数值（最大推力、重力加速度等），点击即可插入。
-
-    var craft = ctx.Craft.CraftScript;
-    double asl = craft.CraftNode.Altitude;        // 海拔（米）
-    double agl = craft.CraftNode.AltitudeAgl;     // 离地/水面高度
-    double terrain = craft.CraftNode.AltitudeAboveTerrain;
-    Vector3 pos = craft.FramePosition;            // 位置
-    Vector3 vel = craft.FrameVelocity;            // 速度
-    double mass = craft.Mass;                     // 质量
-    Vector3 surfaceVel = craft.SurfaceVelocity;   // 表面速度
-    Vector2d latLon = craft.CraftNode.LatLon;     // 纬度/经度
-    bool grounded = craft.CraftNode.InContactWithPlanet;
-    bool inWater = craft.CraftNode.InContactWithWater;
-    Vector3d? touch = craft.CraftNode.GroundedSurfacePosition;
-    Vector3d? touchVel = craft.CraftNode.GroundedSurfaceVelocity;
-
-
-【13. 时间、输入、消息】
-
-    double dt = ctx.DeltaTime;                    // 本帧时间
-    double totalTime = ctx.Craft.TotalTime;       // 总任务时间
-    double sinceLaunch = ctx.Craft.TimeSinceLaunch;
-    var inputs = ctx.Craft.Inputs;                // 飞行输入
-    double throttle = inputs.Throttle;
-
-    Vz.DisplayMessage(ctx, ""hello"", 2.0);       // 屏幕显示 2 秒
-    Vz.LogMessage(ctx, ""hello"");               // 部件本地日志
-    Vz.LogFlight(ctx, ""hello"");                // 飞行日志
-    ctx.Craft.PlayBeepSound(440f, 0.5f, 0.2f);    // 音高/音量/时长
-
-    ctx.Craft.ActivateNextStage();                // 下一级
-    ctx.Craft.SetActivationGroupState(1, true);   // 激活组
-    bool active = ctx.Craft.GetActivationGroupState(1);
-
-
-【14. 数学、向量、字符串】
-
-    double angle = 1.0;
-    double x = 2.0;
-    double y = 3.0;
-
-    double a = Math.Sin(angle);
-    double b = Math.Sqrt(x * x + y * y);
-    double c = Math.Min(x, y);
-    double d = Math.Abs(x);
-    double pi = Math.PI;
-
-    Vector3 p1 = Vector3.zero;
-    Vector3 p2 = Vector3.up;
-    double dist = Vector3.Distance(p1, p2);
-    Vector3 up = Vector3.up;              // 还有 Vector3.zero
-    Vector3d dir = Vector3d.forward;      // Vector3d 的常量
-
-    // 游戏里的向量是 UnityEngine.Vector3d（double 精度）
-    Vector3d va = new Vector3d(1.0, 2.0, 3.0);
-    Vector3d vb = Vz.GetVector(ctx, ""target"");
-    double d1 = Vector3d.Distance(va, vb);
-    double dot = Vector3d.Dot(va, vb);
-    Vector3d cross = Vector3d.Cross(va, vb);
-    Vector3d unit = (vb - va).normalized;
-    double len = vb.magnitude;
-    // Vector3（float）可隐式转 Vector3d；反向要显式转换：(Vector3)vb
-    // 角度与弧度互转（编译器内置 VzCodeMath）
-    double deg = 90.0;
-    double rad = VzCodeMath.ToRadians(deg);   // 角度 -> 弧度
-    double back = VzCodeMath.ToDegrees(rad);  // 弧度 -> 角度
-
-    double parsed;
-    if (double.TryParse(""1.5"", out parsed))
-    {
-        Debug.Log(""parsed = "" + parsed);
-    }
-    string text = String.Format(""t = {0:F2}"", ctx.Craft.TotalTime);
-
-
-【15. 快捷键与编译】
-
-    Tab             插入 4 个空格
-    ( [ { ""         自动补全成对符号
-    Ctrl + Space    显示补全建议
-    Ctrl + Enter    编译
-    Esc             关闭补全
-
-编译按钮会一起检查整个程序里的所有 C# 表达式类。
-这个教程页面覆盖代码编辑器，可以直接滚动阅读。
-
-
-【16. 节流阀（油门）控制】
-油门是 0..1 的浮点输入，直接写 ctx.Craft.Inputs.Throttle：
-
-    double targetThrottle = 0.6;
-    ctx.Craft.Inputs.Throttle = (float)targetThrottle;
-
-    // 平滑：每帧向上次指令靠近 15%
-    ctx.Craft.Inputs.Throttle =
-        (float)(0.85 * ctx.Craft.Inputs.Throttle + 0.15 * targetThrottle);
-
-    // 限幅到 0..1
-    ctx.Craft.Inputs.Throttle = (float)Math.Max(0.0, Math.Min(1.0, throttle));
-
-    // 按离地高度给油门：越低越小
-    ctx.Craft.Inputs.Throttle = (float)Math.Max(0.0, Math.Min(1.0,
-        (targetAltitude - ctx.Craft.Data.AltitudeAboveGroundLevel) * 0.05));
-
-俯仰、滚转、偏航、平移和刹车同理：写 ctx.Craft.Inputs.Pitch / Roll /
-Yaw / TranslateForward / TranslateRight / TranslateUp / TranslationMode / Brake。
-左侧「代码片段 → 控制（节流阀）」里的每一行都可以直接点击插入。
-
-
-【17. 凸优化（ALGLIB）】
-mod 自带 ALGLIB，可以在表达式里直接求解凸二次规划（QP）：
-
-    alglib.minqpstate qp;
-    alglib.minqpcreate(6, out qp);
-    alglib.minqpsetquadraticterm(qp, hessian, true);  // H（对称，上三角）
-    alglib.minqpsetlinearterm(qp, linear);            // f
-    alglib.minqpsetlc(qp, constraints, kinds);        // A x = b / A x <= b
-    alglib.minqpoptimize(qp);
-    alglib.minqpreport qpReport;
-    alglib.minqpresults(qp, out solution, out qpReport);
-
-无约束问题（例如凸问题的对偶）用 L-BFGS：
-
-    alglib.minlbfgsstate state;
-    alglib.minlbfgscreate(6, 6, x0, out state);
-    alglib.minlbfgssetcond(state, 1e-10, 0.0, 0.0, 90);
-    alglib.minlbfgsoptimize(state, gradientDelegate, null, null);
-    alglib.minlbfgsreport report;
-    alglib.minlbfgsresults(state, out x, out report);
-
-minqp 的目标是 1/2 x^T H x + f^T x，约束用 minqpsetlc 的 ct（0 等式、1 不等式），
-变量上下界用 minqpsetbc。左侧「代码片段 → 优化（ALGLIB）」有对应的单行模板。
-
-
-【18. 设置目标与锁定航向】
-对应 Vizzy 的「设置目标」「锁定航向至」积木：
-
-    // 按名称设置导航目标（载具/天体/停机坪等目标名）
-    Vz.SetTargetNode(ctx, ""DSC Landing Pad A"");
-
-    // 按 PCI 坐标（行星中心惯性系）设置导航目标
-    Vz.SetTargetVector(ctx, new Vector3d(0.0, 0.0, 0.0));
-
-    // 锁定航向到某个 PCI 方向（单位矢量）
-    Vz.LockHeading(ctx, new Vector3d(0.0, 0.0, 1.0));
-
-    // 让载具朝向一个 PCI 坐标点：内部算 (point - 载具位置).normalized
-    Vz.LockHeadingToward(ctx, new Vector3d(0.0, 0.0, 0.0));
-
-    // 等价写法：先算单位向量，再锁定
-    Vector3d dir = (new Vector3d(0.0, 0.0, 0.0) - ctx.Craft.Data.Position).normalized;
-    Vz.LockHeading(ctx, dir);
-
-    // 如果目标点在移动，每帧调用一次 LockHeadingToward 才会持续指向它。
-
-    // 锁定当前朝向 / 取消锁定
-    Vz.LockCurrentHeading(ctx);
-    Vz.UnlockHeading(ctx);
-
-    // 读取当前是否锁定
-    bool locked = ctx.Craft.NavSphere.HeadingLocked;
-
-注意：LockHeading 约束的是载具的前向轴（航向/俯仰），
-单个向量不能确定绕该轴的滚转，所以滚转不受这个锁控制。
-左侧「代码片段 → 导航（目标/航向）」里有这些模板。
-
-
-【19. 导航球俯仰角 / 航向角】
-
-对应原版「将载具 [俯仰/航向] 设为 (角度)」积木。角度单位是度，
-和原版积木一样只对玩家载具有效（非玩家载具会写一条错误日志）。
-
-    // 只改俯仰角，航向保持当前值（例如重力转弯的俯仰程序角）
-    Vz.SetNavPitch(ctx, 60.0);
-
-    // 只改航向角，俯仰保持当前值（例如发射方位角）
-    Vz.SetNavHeading(ctx, 90.0);
-
-    // 两个角一起设置
-    Vz.LockHeadingAngles(ctx, 60.0, 90.0);
-
-    // 读取当前目标角（度）
-    double pitch = ctx.Craft.NavSphere.Pitch;
-    double heading = ctx.Craft.NavSphere.Heading;
-
-    // 解除锁定
-    Vz.UnlockHeading(ctx);
-
-
-【20. 等待条件完成】
-
-Vz.WaitUntil 是「等待直到」积木的 C# 版，**一行**就能用：
-条件不成立时，本帧执行到这里就结束（表达式内部抛出等待信号），下一帧从头重跑；
-条件成立时才执行下一行。
-
-    public double Evaluate(IThreadContext ctx)
-    {
-        // 一行等待：不成立就停在这里
-        Vz.WaitUntil(ctx, ctx.Craft.Data.AltitudeAboveGroundLevel > 1000.0);
-
-        // 只有条件成立才会执行到这里
-        ctx.Craft.Inputs.Throttle = 0.0f;
-        return 1.0;
-    }
-
-等待零秒 / 等待 N 秒（对应原版「等待 (0) 秒」积木），同样是一行：
-
-    Vz.WaitFrame(ctx);          // 等一帧，下一帧继续
-    Vz.WaitSeconds(ctx, 2.0);   // 等 2 秒（写 0 等于一帧）
-
-注意：
-- 等待期间整个表达式会从第一行重新执行，所以「等待之前」的代码每帧都会再跑一遍。
-  一次性操作（点火、分级）用 Vz.Once 或全局变量守一次。
-- 不要用 try/catch 把 WaitUntil/WaitFrame/WaitSeconds 包起来，否则等待会被吞掉。
-- 这个等待依赖方形「执行」调用块；把圆形 C# 表达式直接放进原生「等待直到」积木
-  也可以，条件返回非 0 即成立。
-
-
-【20.1 等待会重复执行表达式】
-
-WaitUntil / WaitFrame / WaitSeconds 只负责「停在这一行」；等待期间方形调用块会重新执行
-整个 Evaluate，所以「等待之前」的代码每帧都会再跑一遍。一次性操作这样守：
-
-    // Vz.Once 对同一个程序线程的同一个 key 只返回一次 true
-    if (Vz.Once(ctx, ""launch""))
-    {
-        ctx.Craft.ActivateNextStage();
-        ctx.Craft.Inputs.Throttle = 1f;
-    }
-
-    Vz.WaitUntil(ctx, cond);
-
-    DoOnce();   // 条件成立后才执行这一次
-
-    // 需要重来一次时：
-    Vz.ResetOnce(ctx, ""launch"");
-    // 或者一次清空全部：
-    Vz.ResetAllOnce(ctx);
-
-如果整个流程都是每帧控制，也可以不用等待，改成程序里的
-「循环 → C# 调用 → 等待 0 秒」：每次 Evaluate 只做一帧的事。
-
-
-【20.2 真正不重跑的写法：C# 协程】
-
-入口方法返回 IEnumerable<double>，用 yield return 等待。下一帧从 yield 的下一行继续执行，
-前面的代码不会重跑，局部变量也会保留。
-
-    using System.Collections.Generic;
-
-    public sealed class Flight
-    {
-        public IEnumerable<double> Evaluate(IThreadContext ctx)
-        {
-            Launch();                     // 只执行一次
-
-            while (Agl < 60000.0)
-            {
-                Turn();                   // 每帧一次
-                yield return 0;           // 等一帧，下一帧从下一行继续
-            }
-
-            ctx.Craft.Inputs.Throttle = 0f;
-        }
-    }
-
-- yield return 0 等一帧；yield return 2.0 等 2 秒。
-- 返回类型必须是 IEnumerable<double>（需要 using System.Collections.Generic）。
-- 协程里不要再调用 WaitUntil / WaitFrame。
-- 配合方形「执行」调用块使用；协程结束（方法返回）后调用块继续下一颗积木。
-
-
-【21. 三种消息：显示 / 本地日志 / 飞行日志】
-
-对应原版三个消息积木：
-
-    // 显示：屏幕顶部提示，第二个参数是显示秒数
-    Vz.DisplayMessage(ctx, ""上升段完成"", 3.0);
-
-    // 本地日志：部件面板里「查看日志」能看到
-    Vz.LogMessage(ctx, ""Apoapsis = "" + ctx.Craft.Data.Orbit.ApoapsisAltitude);
-
-    // 飞行日志：每次调用新增一条
-    Vz.LogFlight(ctx, ""点火"");
-
-    // 飞行日志：用 key 覆盖同一条，适合每帧刷新的状态行
-    Vz.LogFlightUpdate(ctx, ""ascent"", ""高度 "" + ctx.Craft.Data.AltitudeAboveGroundLevel);
-
-
-【22. 修改载具 PID】
-
-自动驾驶的姿态控制用两组 PID：俯仰和滚转。C# 可以直接改写当前指令舱的这两组增益，
-和飞行界面里自动驾驶的 PID 滑块是同一份数据：
-
-    // 读取当前值：x = P, y = I, z = D
-    Vector3d pitchPid = Vz.GetPidPitch(ctx);
-    Vector3d rollPid = Vz.GetPidRoll(ctx);
-
-    // 写入：参数顺序就是 P, I, D
-    Vz.SetPidPitch(ctx, 1.5, 0.2, 0.8);
-    Vz.SetPidRoll(ctx, 1.0, 0.1, 0.5);
-
-    // 也可以先算好再整体写入
-    Vz.SetPidPitch(ctx, new Vector3d(p, i, d));
-
-    // 按当前误差自适应（简单示例：误差大时加大 P）
-    double error = ctx.Craft.NavSphere.Pitch - 45.0;
-    Vz.SetPidPitch(ctx, 1.0 + Math.Abs(error) * 0.02, 0.1, 0.4);
-
-限制：
-
-- 游戏只暴露俯仰和滚转两个轴的写接口，没有偏航 PID。
-- 改的是「当前指令舱」（ActiveCommandPod）的增益；没有指令舱时调用被静默忽略。
-- 这是载具的姿态控制器参数，不是本表达式私有的 PID，同一载具上的所有程序共用。
-- 值直接写入，不做校验和限幅（UI 滑块只限制手动输入范围）；从小的增益开始试，避免姿态发散。
-- 每帧重复写没有意义，只在需要改变时写一次（可用 Vz.Once 或变量判断）。
-
-
-【23. PCI 坐标转换】
-
-PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个坐标系里。
-有两类转换：经纬高 ↔ PCI 位置，以及载具局部系 ↔ PCI 方向/点。
-
-    // 经纬度（度）+ 离地高度（米） -> PCI 位置（载具当前所在行星）
-    Vector3d pci = Vz.LatLongToPci(ctx, 45.0, 90.0, 1000.0);
-    Vz.SetTargetVector(ctx, pci);            // 例如把导航目标设到那个坐标
-
-    // 海拔高度（ASL）版本
-    Vector3d pci2 = Vz.LatLongAslToPci(ctx, 45.0, 90.0, 1200.0);
-
-    // PCI 位置 -> (纬度, 经度, 离地高度)：x = 纬度, y = 经度, z = AGL
-    Vector3d latLonAgl = Vz.PciToLatLong(ctx, ctx.Craft.Data.Position);
-    // 海拔版本：Vz.PciToLatLongAsl(...)
-
-    // 载具局部系 <-> PCI：向量版本只旋转，不加/减载具位置
-    Vector3d rightDir = Vz.LocalVectorToPci(ctx, Vector3.right);
-    Vector3 localDir = Vz.PciVectorToLocal(ctx, rightDir);
-
-    // 点版本会加上/减去载具质心位置
-    Vector3d hitPoint = Vz.LocalPointToPci(ctx, new Vector3(0f, 2f, 0f));
-    Vector3 localHit = Vz.PciPointToLocal(ctx, hitPoint);
-
-要点：
-
-- 经纬高用的是「载具当前所在行星」（CraftNode.Parent），不是任意行星。
-- AGL 的 z 是离地高度（有海洋时水面按海平面算），ASL 的 z 是海拔。
-- 局部系原点是载具质心，轴就是载具质心 Transform 的 forward / right / up。
-- 局部向量转换只做旋转；要转换坐标点（比如挂点、雷达位置）用 LocalPointToPci /
-  PciPointToLocal，别自己再加减载具位置。
-- 返回的局部向量是 float 的 Vector3，长距离计算建议直接用 PCI 的 Vector3d 做差。
-";
-        }
-
         private void BuildSearchView()
         {
             RectTransform view = CreateSidebarView("SEARCH");
-            CreateSidebarHeader(view, "SEARCH");
+            CreateSidebarHeader(view, L.T("搜索", "Search"));
+
+            float primaryFont = PanelPrimaryFont();
+            float secondaryFont = PanelSecondaryFont();
+            float smallFont = PanelSmallFont();
+            float inputHeight = Mathf.Ceil(primaryFont * 1.55f) + 6f;
+            float searchTop = 40f;
+            float scopeTop = searchTop + inputHeight + 6f;
+            float scopeHeight = 28f;
+            float replaceTop = scopeTop + scopeHeight + 6f;
+            float replaceHeight = 32f;
+            float summaryTop = replaceTop + replaceHeight + 6f;
+            float summaryHeight = 22f;
+            float resultsTop = summaryTop + summaryHeight + 6f;
 
             _searchInput = UiFactory.CreateInputField(
                 view,
                 "Search Input",
                 VsCodeTheme.UiFont,
-                11.5f,
+                primaryFont,
                 false,
-                "Search in file",
+                L.T("搜索当前文件 / 所有类", "Search file or all classes"),
                 VsCodeTheme.InputBackground,
                 VsCodeTheme.TextPrimary,
                 VsCodeTheme.TextFaint,
                 8f,
-                4f);
+                3f,
+                false);
             RectTransform inputRect = _searchInput.GetComponent<RectTransform>();
-            SetTopLeft(inputRect, 14f, 42f, SidebarWidth - 28f, 26f);
+            SetTopLeft(inputRect, 14f, searchTop, SidebarWidth - 28f, inputHeight);
             _searchInput.onValueChanged.AddListener(OnSearchChanged);
+
+            float buttonFont = PanelButtonFont(Mathf.Min(secondaryFont, 16f));
+            _searchCurrentButton = CreateFindButton(
+                view,
+                "Search Current",
+                L.T("当前文件", "This file"),
+                14f,
+                -scopeTop,
+                74f,
+                scopeHeight,
+                buttonFont,
+                () => SetSearchScope(false));
+            _searchAllButton = CreateFindButton(
+                view,
+                "Search All",
+                L.T("所有类", "All classes"),
+                92f,
+                -scopeTop,
+                58f,
+                scopeHeight,
+                buttonFont,
+                () => SetSearchScope(true));
+            _searchMatchCaseButton = CreateFindButton(
+                view,
+                "Search Match Case",
+                "Aa",
+                154f,
+                -scopeTop,
+                32f,
+                scopeHeight,
+                buttonFont,
+                ToggleSearchMatchCase);
+            _searchWholeWordButton = CreateFindButton(
+                view,
+                "Search Whole Word",
+                "W",
+                190f,
+                -scopeTop,
+                32f,
+                scopeHeight,
+                buttonFont,
+                ToggleSearchWholeWord);
+
+            _searchReplaceInput = UiFactory.CreateInputField(
+                view,
+                "Search Replace Input",
+                VsCodeTheme.UiFont,
+                Mathf.Clamp(primaryFont * 0.8f, 12f, 20f),
+                false,
+                L.T("替换为", "Replace with"),
+                VsCodeTheme.InputBackground,
+                VsCodeTheme.TextPrimary,
+                VsCodeTheme.TextFaint,
+                8f,
+                3f,
+                false);
+            SetTopLeft(
+                _searchReplaceInput.GetComponent<RectTransform>(),
+                14f,
+                replaceTop,
+                148f,
+                replaceHeight);
+            _searchReplaceAllButton = CreateFindButton(
+                view,
+                "Search Replace All",
+                L.T("全部替换", "Replace all"),
+                166f,
+                -replaceTop,
+                80f,
+                replaceHeight,
+                PanelButtonFont(Mathf.Clamp(smallFont, 12f, 15.5f)),
+                ReplaceAllInSearchScope);
 
             _searchSummary = UiFactory.CreateText(
                 view,
                 "Search Summary",
-                "Search the current file",
+                L.T("输入关键词搜索", "Type to search"),
                 VsCodeTheme.UiFont,
-                10f,
+                smallFont,
                 VsCodeTheme.TextMuted,
-                TextAlignmentOptions.Left);
-            SetTopLeft(_searchSummary.rectTransform, 14f, 74f, SidebarWidth - 28f, 18f);
+                TextAlignmentOptions.Left,
+                false);
+            SetTopLeft(
+                _searchSummary.rectTransform,
+                14f,
+                summaryTop,
+                SidebarWidth - 28f,
+                summaryHeight);
+            _searchSummary.overflowMode = TextOverflowModes.Ellipsis;
 
             RectTransform content;
-            CreateScrollArea(view, 96f, 10f, out content);
+            ScrollRect scroll = CreateScrollArea(view, resultsTop, 10f, out content);
+            scroll.inertia = false;
+            scroll.viewport.offsetMax = new Vector2(-SearchScrollbarWidth - 2f, -resultsTop);
+            scroll.verticalScrollbar = CreateListScrollbar(
+                view, resultsTop, 10f, Scrollbar.Direction.BottomToTop, SearchScrollbarWidth);
+            scroll.verticalScrollbarVisibility = ScrollRect.ScrollbarVisibility.AutoHide;
             content.gameObject.name = "Search Results";
+            _searchResultsContent = content;
+            UpdateSearchScopeVisuals();
         }
 
         private void BuildSourceControlView()
@@ -1808,56 +2616,6 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             }
         }
 
-        private void BuildHelpView()
-        {
-            RectTransform view = CreateSidebarView("HELP");
-            CreateSidebarHeader(view, "HELP");
-
-            float y = 44f;
-            CreateKeyRow(view, ref y, "Tab / Enter", "Accept suggestion / indent");
-            CreateKeyRow(view, ref y, "Ctrl + Space", "Show suggestions");
-            CreateKeyRow(view, ref y, "Ctrl + S", "Save expression");
-            CreateKeyRow(view, ref y, "Ctrl + Enter", "编译");
-            CreateKeyRow(view, ref y, "Esc", "Dismiss suggestions");
-
-            y += 12f;
-            TextMeshProUGUI about = UiFactory.CreateText(
-                view,
-                "About",
-                "A Visual Studio Code inspired editor for Vizzy C# expressions.",
-                VsCodeTheme.UiFont,
-                10f,
-                VsCodeTheme.TextMuted,
-                TextAlignmentOptions.TopLeft);
-            SetTopLeft(about.rectTransform, 14f, y, SidebarWidth - 28f, 48f);
-            about.enableWordWrapping = true;
-        }
-
-        private void CreateKeyRow(RectTransform parent, ref float y, string key, string description)
-        {
-            TextMeshProUGUI keyText = UiFactory.CreateText(
-                parent,
-                "Key " + key,
-                key,
-                VsCodeTheme.CodeFont,
-                9.5f,
-                VsCodeTheme.TextPrimary,
-                TextAlignmentOptions.TopLeft);
-            SetTopLeft(keyText.rectTransform, 14f, y, 100f, 18f);
-
-            TextMeshProUGUI descriptionText = UiFactory.CreateText(
-                parent,
-                "Description " + key,
-                description,
-                VsCodeTheme.UiFont,
-                10f,
-                VsCodeTheme.TextMuted,
-                TextAlignmentOptions.TopLeft);
-            SetTopLeft(descriptionText.rectTransform, 120f, y, SidebarWidth - 134f, 18f);
-
-            y += 22f;
-        }
-
         private void CreateSidebarHeader(RectTransform view, string title)
         {
             TextMeshProUGUI label = UiFactory.CreateText(
@@ -1894,14 +2652,14 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 parent,
                 label,
                 VsCodeTheme.UiFont,
-                SidebarFont(12.5f),
+                PanelButtonFont(Mathf.Clamp(12.5f * UiFactory.FontScale, 13f, 16f)),
                 false,
                 placeholder,
                 VsCodeTheme.InputBackground,
                 VsCodeTheme.TextPrimary,
                 VsCodeTheme.TextFaint,
                 8f,
-                3f);
+                2f);
             SetTopLeft(input.GetComponent<RectTransform>(), 14f, y + 16f, SidebarWidth - 28f, 26f);
             return input;
         }
@@ -1912,9 +2670,16 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             Color color,
             string letter,
             string label,
-            Action onClick)
+            Action onClick,
+            float indent = 0f)
         {
-            RectTransform row = TopLeft(parent, "Symbol " + label, 14f, y, SidebarWidth - 28f, 21f);
+            RectTransform row = TopLeft(
+                parent,
+                "Symbol " + label,
+                14f + indent,
+                y,
+                SidebarWidth - 28f - indent,
+                21f);
             Image background = row.gameObject.AddComponent<Image>();
             background.color = Transparent;
             background.sprite = null;
@@ -1963,53 +2728,117 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 SidebarFont(12f),
                 VsCodeTheme.TextPrimary,
                 TextAlignmentOptions.Left);
-            PlaceLeft(text.rectTransform, 24f, 0f, SidebarWidth - 70f, 21f);
+            PlaceLeft(text.rectTransform, 24f, 0f, SidebarWidth - 70f - indent, 21f);
             return text;
         }
 
-        private void CreateSnippetGroup(RectTransform parent, string title, VzSnippet[] snippets)
+        private SnippetGroupNode CreateSnippetGroup(
+            RectTransform parent,
+            VzSnippetGroup group,
+            int depth)
         {
-            List<GameObject> rows = new List<GameObject>();
-            bool expanded = true;
-            Image chevron = null;
-
-            Action toggle = () =>
+            SnippetGroupNode node = new SnippetGroupNode
             {
-                expanded = !expanded;
-                for (int i = 0; i < rows.Count; i++)
-                {
-                    if (rows[i] != null)
-                    {
-                        rows[i].SetActive(expanded);
-                    }
-                }
-
-                if (chevron != null)
-                {
-                    chevron.sprite = VsCodeIcons.Get(
-                        expanded ? VsCodeIcon.ChevronDown : VsCodeIcon.ChevronRight);
-                }
-
-                // The list uses a VerticalLayoutGroup + ContentSizeFitter; rebuild now so
-                // the following rows never keep last frame's one-line-offset positions.
-                LayoutRebuilder.ForceRebuildLayoutImmediate(parent);
+                Group = group,
+                Expanded = group.Expanded
             };
 
-            chevron = CreateSnippetHeader(parent, title, toggle);
-            foreach (VzSnippet snippet in snippets)
+            Image chevron;
+            node.Header = CreateSnippetHeader(
+                parent,
+                group.Title,
+                () => ToggleSnippetGroup(node),
+                depth,
+                out chevron);
+            node.Chevron = chevron;
+
+            foreach (VzSnippetGroup child in group.Groups)
             {
-                RectTransform row = CreateSnippetRow(parent, snippet, true);
-                rows.Add(row == null ? null : row.gameObject);
+                node.Groups.Add(CreateSnippetGroup(parent, child, depth + 1));
+            }
+
+            return node;
+        }
+
+        private void ToggleSnippetGroup(SnippetGroupNode node)
+        {
+            node.Expanded = !node.Expanded;
+            RefreshSnippetVisibility();
+            RelayoutExplorer();
+        }
+
+        // The explorer owns the only scroll viewport. Position visible snippet rows in
+        // the same content as the file list and outline, even when built off-screen.
+        private void RefreshSnippetVisibility()
+        {
+            float y = 0f;
+            foreach (SnippetGroupNode group in _snippetGroupRoots)
+            {
+                LayoutSnippetGroup(group, true, 0, ref y);
+            }
+
+            _snippetSection.ContentHeight = y;
+        }
+
+        private void LayoutSnippetGroup(SnippetGroupNode node, bool visible, int depth, ref float y)
+        {
+            node.Header.gameObject.SetActive(visible);
+            if (visible)
+            {
+                float height = depth == 0 ? 26f : 24f;
+                SetTopLeft(node.Header, 0f, y, SidebarWidth, height);
+                node.Chevron.sprite = VsCodeIcons.Get(
+                    node.Expanded ? VsCodeIcon.ChevronDown : VsCodeIcon.ChevronRight);
+                y += height;
+            }
+
+            bool expanded = visible && node.Expanded;
+            // Most categories stay closed. Build their buttons only on first expansion.
+            if (expanded && node.Rows.Count == 0)
+            {
+                RectTransform parent = (RectTransform)node.Header.parent;
+                foreach (VzSnippet snippet in node.Group.Snippets)
+                {
+                    node.Rows.Add(CreateSnippetRow(parent, snippet, true, depth));
+                }
+            }
+
+            int rowIndex = 0;
+            foreach (SnippetGroupNode child in node.Groups)
+            {
+                while (rowIndex < node.Rows.Count && rowIndex < child.Group.PrecedingSnippetCount)
+                {
+                    LayoutSnippetRow(node.Rows[rowIndex++], expanded, ref y);
+                }
+
+                LayoutSnippetGroup(child, expanded, depth + 1, ref y);
+            }
+
+            while (rowIndex < node.Rows.Count)
+            {
+                LayoutSnippetRow(node.Rows[rowIndex++], expanded, ref y);
             }
         }
 
-        private Image CreateSnippetHeader(RectTransform parent, string title, Action onClick)
+        private static void LayoutSnippetRow(RectTransform row, bool visible, ref float y)
+        {
+            row.gameObject.SetActive(visible);
+            if (visible)
+            {
+                SetTopLeft(row, 0f, y, SidebarWidth, 24f);
+                y += 24f;
+            }
+        }
+
+        private RectTransform CreateSnippetHeader(
+            RectTransform parent,
+            string title,
+            Action onClick,
+            int depth,
+            out Image chevron)
         {
             RectTransform row = UiFactory.CreateRect("Snippet Header " + title, parent);
-            LayoutElement layout = row.gameObject.AddComponent<LayoutElement>();
-            layout.preferredHeight = 24f;
-            layout.minHeight = 24f;
-
+            float indent = depth * 12f;
             Image background = row.gameObject.AddComponent<Image>();
             background.color = Transparent;
             background.sprite = null;
@@ -2029,36 +2858,45 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             hover.NormalColor = Transparent;
             hover.HoverColor = VsCodeTheme.HoverBackground;
 
-            Image chevron = UiFactory.CreateImage(row, "Snippet Chevron", VsCodeTheme.TextMuted);
+            chevron = UiFactory.CreateImage(row, "Snippet Chevron", VsCodeTheme.TextMuted);
             chevron.sprite = VsCodeIcons.Get(VsCodeIcon.ChevronDown);
             chevron.rectTransform.anchorMin = new Vector2(0f, 1f);
             chevron.rectTransform.anchorMax = new Vector2(0f, 1f);
             chevron.rectTransform.pivot = new Vector2(0f, 1f);
-            chevron.rectTransform.anchoredPosition = new Vector2(8f, -7f);
-            chevron.rectTransform.sizeDelta = new Vector2(9f, 9f);
+            chevron.rectTransform.anchoredPosition = new Vector2(
+                8f + indent,
+                depth == 0 ? -7f : -6.5f);
+            chevron.rectTransform.sizeDelta = new Vector2(12f, 12f);
 
             TextMeshProUGUI text = UiFactory.CreateText(
                 row,
                 "Snippet Header Label",
                 title,
                 VsCodeTheme.UiFont,
-                SidebarFont(11.5f),
-                VsCodeTheme.TextMuted,
+                depth == 0 ? SidebarFont(11.5f) : SidebarFont(10.5f),
+                depth == 0 ? VsCodeTheme.TextPrimary : VsCodeTheme.TextMuted,
                 TextAlignmentOptions.Left);
             text.rectTransform.anchorMin = Vector2.zero;
             text.rectTransform.anchorMax = Vector2.one;
-            text.rectTransform.offsetMin = new Vector2(22f, 0f);
-            text.rectTransform.offsetMax = new Vector2(-4f, 0f);
+            text.rectTransform.offsetMin = new Vector2(26f + indent, 0f);
+            text.rectTransform.offsetMax = new Vector2(-12f, 0f);
+            text.overflowMode = TextOverflowModes.Ellipsis;
             text.fontStyle = FontStyles.Bold;
-            return chevron;
+            return row;
         }
 
-        private RectTransform CreateSnippetRow(RectTransform parent, VzSnippet snippet, bool manual)
+        private RectTransform CreateSnippetRow(
+            RectTransform parent,
+            VzSnippet snippet,
+            bool manual,
+            int depth = 0)
         {
             RectTransform row = UiFactory.CreateRect("Snippet " + snippet.Trigger, parent);
-            LayoutElement layout = row.gameObject.AddComponent<LayoutElement>();
-            layout.preferredHeight = 21f;
-            layout.minHeight = 21f;
+            if (!manual)
+            {
+                LayoutElement layout = row.gameObject.AddComponent<LayoutElement>();
+                layout.preferredHeight = layout.minHeight = 24f;
+            }
 
             Image background = row.gameObject.AddComponent<Image>();
             background.color = Transparent;
@@ -2086,8 +2924,10 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 TextAlignmentOptions.Left);
             text.rectTransform.anchorMin = Vector2.zero;
             text.rectTransform.anchorMax = Vector2.one;
-            text.rectTransform.offsetMin = new Vector2(10f, 0f);
-            text.rectTransform.offsetMax = new Vector2(-4f, 0f);
+            text.rectTransform.offsetMin = new Vector2(38f + depth * 12f, 0f);
+            text.rectTransform.offsetMax = new Vector2(-12f, 0f);
+            text.overflowMode = TextOverflowModes.Ellipsis;
+            text.richText = false;
             return row;
         }
 
@@ -2109,6 +2949,9 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             BuildStatusBar();
             BuildProblemsPanel();
             BuildCodeHost();
+            StyleStatusToggle(_wrapButton, L.T("自动换行", "Wrap"), _editor.WordWrap);
+            BuildSuggestionPanel();
+            BuildFindPanel();
         }
 
         private void BuildTabBar()
@@ -2125,54 +2968,7 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             background.sprite = null;
             background.raycastTarget = true;
 
-            RectTransform tab = UiFactory.CreateRect("Tab", _tabBar);
-            tab.anchorMin = new Vector2(0f, 0f);
-            tab.anchorMax = new Vector2(0f, 1f);
-            tab.pivot = new Vector2(0f, 0.5f);
-            tab.offsetMin = Vector2.zero;
-            tab.offsetMax = new Vector2(210f, 0f);
-
-            Image tabBackground = tab.gameObject.AddComponent<Image>();
-            tabBackground.color = VsCodeTheme.TabActiveBackground;
-            tabBackground.sprite = null;
-            tabBackground.raycastTarget = true;
-
-            Image accent = UiFactory.CreateImage(tab, "Tab Accent", VsCodeTheme.Accent);
-            accent.rectTransform.anchorMin = new Vector2(0f, 1f);
-            accent.rectTransform.anchorMax = new Vector2(1f, 1f);
-            accent.rectTransform.pivot = new Vector2(0.5f, 1f);
-            accent.rectTransform.anchoredPosition = Vector2.zero;
-            accent.rectTransform.sizeDelta = new Vector2(0f, 2f);
-
-            CreateCSharpBadge(tab, 12f, 10f, 15f);
-
-            _tabTitle = UiFactory.CreateText(
-                tab,
-                "Tab Title",
-                "MyExpression.cs",
-                VsCodeTheme.UiFont,
-                11.5f,
-                VsCodeTheme.TextBright,
-                TextAlignmentOptions.Left);
-            PlaceLeft(_tabTitle.rectTransform, 32f, 0f, 150f, TabBarHeight);
-
-            _tabDirty = UiFactory.CreateText(
-                tab,
-                "Dirty Dot",
-                "●",
-                VsCodeTheme.UiFont,
-                9f,
-                VsCodeTheme.TextPrimary,
-                TextAlignmentOptions.Center);
-            PlaceRight(_tabDirty.rectTransform, 10f, 0f, 12f, TabBarHeight);
-            _tabDirty.gameObject.SetActive(false);
-
-            Image bottomBorder = UiFactory.CreateImage(_tabBar, "Tab Bar Border", VsCodeTheme.EditorBackground);
-            bottomBorder.rectTransform.anchorMin = new Vector2(0f, 0f);
-            bottomBorder.rectTransform.anchorMax = new Vector2(1f, 0f);
-            bottomBorder.rectTransform.pivot = new Vector2(0.5f, 0f);
-            bottomBorder.rectTransform.anchoredPosition = Vector2.zero;
-            bottomBorder.rectTransform.sizeDelta = new Vector2(0f, 1f);
+            BuildFileTabs();
         }
 
         private void BuildBreadcrumbs()
@@ -2187,7 +2983,7 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _breadcrumbText = UiFactory.CreateText(
                 _breadcrumbBar,
                 "Breadcrumb Text",
-                "C# 表达式  › MyExpression.cs  › MyExpression  › Evaluate",
+                L.T("C# 表达式  › MyExpression.cs  › MyExpression  › Evaluate", "C# Expressions  › MyExpression.cs  › MyExpression  › Evaluate"),
                 VsCodeTheme.UiFont,
                 10.5f,
                 VsCodeTheme.TextDim,
@@ -2197,11 +2993,16 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _breadcrumbText.rectTransform.offsetMin = new Vector2(14f, 0f);
             _breadcrumbText.rectTransform.offsetMax = new Vector2(-14f, 0f);
             _breadcrumbText.overflowMode = TextOverflowModes.Ellipsis;
+            _breadcrumbText.raycastTarget = true;
+            Button symbols = _breadcrumbText.gameObject.AddComponent<Button>();
+            symbols.targetGraphic = _breadcrumbText;
+            symbols.navigation = new Navigation { mode = Navigation.Mode.None };
+            symbols.onClick.AddListener(() => OpenQuickOpen(QuickOpenMode.Symbols));
         }
 
         private void BuildStatusBar()
         {
-            _statusBar = UiFactory.CreateRect("Status Bar", _editorGroup);
+            _statusBar = UiFactory.CreateRect("Status Bar", _window);
             _statusBar.anchorMin = new Vector2(0f, 0f);
             _statusBar.anchorMax = new Vector2(1f, 0f);
             _statusBar.pivot = new Vector2(0.5f, 0f);
@@ -2213,46 +3014,80 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             background.sprite = null;
             background.raycastTarget = true;
 
-            TextMeshProUGUI file = UiFactory.CreateText(
-                _statusBar,
-                "Status File",
-                "C# 表达式",
-                VsCodeTheme.UiFont,
-                10.5f,
-                VsCodeTheme.TextBright,
-                TextAlignmentOptions.Left);
-            PlaceLeft(file.rectTransform, 12f, 0f, 110f, StatusBarHeight);
+            var runtime = UiFactory.CreateButton(_statusBar, "Runtime Errors", "", VsCodeTheme.UiFont,
+                11f, Transparent, VsCodeTheme.SelectedBackground, VsCodeTheme.TextBright,
+                () => ShowReference(ReferencePage.Runtime));
+            PlaceLeft((RectTransform)runtime.transform, 0f, 0f, 104f, StatusBarHeight);
+            _runtimeBadge = runtime.GetComponentInChildren<TMP_Text>();
+            _runtimeBadge.fontSizeMax = 14f;
 
             _compileStatusIcon = UiFactory.CreateImage(_statusBar, "Compile Status Icon", VsCodeTheme.TextMuted);
             _compileStatusIcon.sprite = VsCodeIcons.Get(VsCodeIcon.Check);
             _compileStatusIcon.rectTransform.anchorMin = new Vector2(0f, 0.5f);
             _compileStatusIcon.rectTransform.anchorMax = new Vector2(0f, 0.5f);
             _compileStatusIcon.rectTransform.pivot = new Vector2(0f, 0.5f);
-            _compileStatusIcon.rectTransform.anchoredPosition = new Vector2(126f, 0f);
-            _compileStatusIcon.rectTransform.sizeDelta = new Vector2(10f, 10f);
+            _compileStatusIcon.rectTransform.anchoredPosition = new Vector2(108f, 0f);
+            _compileStatusIcon.rectTransform.sizeDelta = new Vector2(15f, 15f);
             _compileStatusIcon.gameObject.SetActive(false);
 
             _compileStatusText = UiFactory.CreateText(
                 _statusBar,
                 "Compile Status",
-                "未编译",
+                L.T("未编译", "Not compiled"),
                 VsCodeTheme.UiFont,
                 10.5f,
                 VsCodeTheme.TextBright,
                 TextAlignmentOptions.Left);
-            PlaceLeft(_compileStatusText.rectTransform, 141f, 0f, 220f, StatusBarHeight);
+            _compileStatusText.richText = false;
+            _compileStatusText.overflowMode = TextOverflowModes.Ellipsis;
+            _compileStatusText.enableWordWrapping = false;
+
+            _liveCheckText = UiFactory.CreateText(
+                _statusBar,
+                "Live Check",
+                L.T("实时检查：正常", "Live check OK"),
+                VsCodeTheme.UiFont,
+                PanelSmallFont(),
+                VsCodeTheme.StatusMuted,
+                TextAlignmentOptions.Left,
+                false);
+            _liveCheckText.richText = false;
+            _liveCheckText.overflowMode = TextOverflowModes.Ellipsis;
+
+            _autoCompileButton = CreateFindButton(
+                _statusBar,
+                "Auto Compile Toggle",
+                string.Empty,
+                0f,
+                0f,
+                112f,
+                StatusBarHeight,
+                PanelButtonFont(Mathf.Min(PanelSmallFont(), 16f)),
+                ToggleAutoCompile);
+            PlaceRight((RectTransform)_autoCompileButton.transform, 250f, 0f, 112f, StatusBarHeight);
+            StyleStatusToggle(_autoCompileButton, L.T("自动编译", "Auto build"), _autoCompile);
+
+            _wrapButton = CreateFindButton(_statusBar, "Word Wrap", string.Empty, 0f, 0f,
+                106f, StatusBarHeight, PanelButtonFont(Mathf.Min(PanelSmallFont(), 16f)), ToggleWordWrap);
+            PlaceRight((RectTransform)_wrapButton.transform, 366f, 0f, 106f, StatusBarHeight);
 
             _lineColumnText = UiFactory.CreateText(
                 _statusBar,
                 "Line Column",
-                "行 1, 列 1",
+                L.T("行 1, 列 1", "Ln 1, Col 1"),
                 VsCodeTheme.UiFont,
                 10.5f,
                 VsCodeTheme.TextBright,
                 TextAlignmentOptions.Right);
-            PlaceRight(_lineColumnText.rectTransform, 100f, 0f, 110f, StatusBarHeight);
+            PlaceRight(_lineColumnText.rectTransform, 102f, 0f, 140f, StatusBarHeight);
+            _lineColumnText.overflowMode = TextOverflowModes.Ellipsis;
+            _lineColumnText.raycastTarget = true;
+            Button positionButton = _lineColumnText.gameObject.AddComponent<Button>();
+            positionButton.targetGraphic = _lineColumnText;
+            positionButton.navigation = new Navigation { mode = Navigation.Mode.None };
+            positionButton.onClick.AddListener(GoToLine);
 
-            _problemBadge = UiFactory.CreateImage(_statusBar, "Problem Badge", VsCodeTheme.Error);
+            _problemBadge = UiFactory.CreateImage(_statusBar, "Problem Badge", VsCodeTheme.Hex("#A1260D"));
             _problemBadge.rectTransform.anchorMin = new Vector2(1f, 0.5f);
             _problemBadge.rectTransform.anchorMax = new Vector2(1f, 0.5f);
             _problemBadge.rectTransform.pivot = new Vector2(1f, 0.5f);
@@ -2269,7 +3104,7 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _problemBadgeText = UiFactory.CreateText(
                 _problemBadge.rectTransform,
                 "Problem Badge Text",
-                "1 个错误",
+                L.T("1 个错误", "1 error"),
                 VsCodeTheme.UiFont,
                 9.5f,
                 VsCodeTheme.TextBright,
@@ -2288,8 +3123,8 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _problemsPanel.anchorMin = new Vector2(0f, 0f);
             _problemsPanel.anchorMax = new Vector2(1f, 0f);
             _problemsPanel.pivot = new Vector2(0.5f, 0f);
-            _problemsPanel.offsetMin = new Vector2(0f, StatusBarHeight);
-            _problemsPanel.offsetMax = new Vector2(0f, StatusBarHeight + ProblemsHeight);
+            _problemsPanel.offsetMin = Vector2.zero;
+            _problemsPanel.offsetMax = new Vector2(0f, ProblemsHeight);
 
             Image background = _problemsPanel.gameObject.AddComponent<Image>();
             background.color = VsCodeTheme.EditorBackground;
@@ -2307,12 +3142,16 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _problemsTitle = UiFactory.CreateText(
                 _problemsPanel,
                 "Problems Title",
-                "问题",
+                L.T("问题", "Problems"),
                 VsCodeTheme.UiFont,
                 10.5f,
                 VsCodeTheme.TextBright,
                 TextAlignmentOptions.Left);
-            SetTopLeft(_problemsTitle.rectTransform, 14f, 0f, 140f, 26f);
+            _problemsTitle.rectTransform.anchorMin = new Vector2(0f, 1f);
+            _problemsTitle.rectTransform.anchorMax = Vector2.one;
+            _problemsTitle.rectTransform.offsetMin = new Vector2(14f, -30f);
+            _problemsTitle.rectTransform.offsetMax = new Vector2(-38f, 0f);
+            _problemsTitle.overflowMode = TextOverflowModes.Ellipsis;
 
             Button close = UiFactory.CreateButton(
                 _problemsPanel,
@@ -2323,27 +3162,14 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 Transparent,
                 VsCodeTheme.HoverBackground,
                 VsCodeTheme.TextPrimary,
-                HideProblems);
+                CollapseProblems);
             RectTransform closeRect = close.GetComponent<RectTransform>();
-            closeRect.anchorMin = new Vector2(1f, 1f);
-            closeRect.anchorMax = new Vector2(1f, 1f);
-            closeRect.pivot = new Vector2(1f, 1f);
-            closeRect.anchoredPosition = new Vector2(-8f, -2f);
-            closeRect.sizeDelta = new Vector2(22f, 22f);
-
-            _problemsBody = UiFactory.CreateText(
-                _problemsPanel,
-                "Problems Body",
-                string.Empty,
-                VsCodeTheme.CodeFont,
-                10.5f,
-                VsCodeTheme.Error,
-                TextAlignmentOptions.TopLeft);
-            _problemsBody.rectTransform.anchorMin = new Vector2(0f, 0f);
-            _problemsBody.rectTransform.anchorMax = new Vector2(1f, 1f);
-            _problemsBody.rectTransform.offsetMin = new Vector2(14f, 10f);
-            _problemsBody.rectTransform.offsetMax = new Vector2(-14f, -28f);
-            _problemsBody.enableWordWrapping = true;
+            SetTopLeft(closeRect, 0f, 0f, 32f, 28f);
+            closeRect.anchorMin = closeRect.anchorMax = closeRect.pivot = Vector2.one;
+            closeRect.anchoredPosition = new Vector2(-6f, 0f);
+            _problemsList = CreateListViewport(_problemsPanel, 30f, 5f, out _problemsScroll);
+            _problemsScroll.viewport.offsetMin = new Vector2(12f, 5f);
+            _problemsScroll.viewport.offsetMax = new Vector2(-14f, -30f);
 
             _problemsPanel.gameObject.SetActive(false);
         }
@@ -2353,9 +3179,14 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _codeHost = UiFactory.CreateRect("Code Host", _editorGroup);
             _codeHost.anchorMin = Vector2.zero;
             _codeHost.anchorMax = Vector2.one;
-            _codeHost.offsetMin = new Vector2(0f, StatusBarHeight);
+            _codeHost.offsetMin = Vector2.zero;
             _codeHost.offsetMax = new Vector2(0f, -TabBarHeight - BreadcrumbHeight);
 
+            if (_editor != null)
+            {
+                _editor.transform.SetParent(_codeHost, false);
+                return;
+            }
             RectTransform editorRect = UiFactory.CreateRect("Editor", _codeHost);
             editorRect.anchorMin = Vector2.zero;
             editorRect.anchorMax = Vector2.one;
@@ -2366,15 +3197,17 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _editor.Initialize(VsCodeTheme.CodeFont, GetEditorFontSize());
             _editor.TextChanged += OnEditorTextChanged;
             _editor.KeyHandler = HandleEditorKey;
+            _editor.DefinitionRequested = GoToDefinition;
+            _editor.ViewChanged = HideSuggestions;
         }
 
         private void BuildSuggestionPanel()
         {
             _suggestionPanel = UiFactory.CreateRect("Suggestions", _codeHost);
-            _suggestionPanel.anchorMin = new Vector2(0f, 0f);
-            _suggestionPanel.anchorMax = new Vector2(0f, 0f);
-            _suggestionPanel.pivot = new Vector2(0f, 0f);
-            _suggestionPanel.anchoredPosition = new Vector2(CodeEditorControl.GutterWidth + 8f, 8f);
+            _suggestionPanel.anchorMin = new Vector2(0f, 1f);
+            _suggestionPanel.anchorMax = new Vector2(0f, 1f);
+            _suggestionPanel.pivot = new Vector2(0f, 1f);
+            _suggestionPanel.anchoredPosition = new Vector2(CodeEditorControl.GutterWidth + 8f, -8f);
             _suggestionPanel.sizeDelta = new Vector2(380f, 120f);
 
             Image background = _suggestionPanel.gameObject.AddComponent<Image>();
@@ -2389,17 +3222,19 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _suggestionsTitle = UiFactory.CreateText(
                 _suggestionPanel,
                 "Suggestions Title",
-                "SUGGESTIONS",
+                L.T("代码补全", "Suggestions"),
                 VsCodeTheme.UiFont,
                 8.5f,
                 VsCodeTheme.TextMuted,
                 TextAlignmentOptions.Left);
             SetTopLeft(_suggestionsTitle.rectTransform, 10f, 2f, 160f, 20f);
+            _suggestionsTitle.overflowMode = TextOverflowModes.Ellipsis;
+            _suggestionsTitle.richText = false;
 
             TextMeshProUGUI hint = UiFactory.CreateText(
                 _suggestionPanel,
                 "Suggestions Hint",
-                "Tab to insert",
+                L.T("Tab / Enter 插入", "Tab / Enter to insert"),
                 VsCodeTheme.UiFont,
                 8.5f,
                 VsCodeTheme.TextMuted,
@@ -2408,17 +3243,1873 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             hint.rectTransform.anchorMax = new Vector2(1f, 1f);
             hint.rectTransform.pivot = new Vector2(1f, 1f);
             hint.rectTransform.anchoredPosition = new Vector2(-10f, -2f);
-            hint.rectTransform.sizeDelta = new Vector2(120f, 20f);
+            hint.rectTransform.sizeDelta = new Vector2(140f, 20f);
 
             _suggestionPanel.gameObject.SetActive(false);
         }
 
+        private RectTransform CreateFixedScrollArea(
+            RectTransform parent,
+            float x,
+            float y,
+            float width,
+            float height,
+            out ScrollRect scroll)
+        {
+            RectTransform viewport = TopLeft(parent, "Viewport", x, y, width, height);
+            viewport.gameObject.AddComponent<RectMask2D>();
+            Image background = viewport.gameObject.AddComponent<Image>();
+            background.color = Transparent;
+            background.sprite = null;
+            background.raycastTarget = true;
+
+            scroll = viewport.gameObject.AddComponent<ScrollRect>();
+            scroll.viewport = viewport;
+            scroll.horizontal = false;
+            scroll.vertical = true;
+            scroll.movementType = ScrollRect.MovementType.Clamped;
+            scroll.scrollSensitivity = 30f;
+
+            RectTransform content = UiFactory.CreateRect("Content", viewport);
+            content.anchorMin = new Vector2(0f, 1f);
+            content.anchorMax = new Vector2(1f, 1f);
+            content.pivot = new Vector2(0.5f, 1f);
+            content.anchoredPosition = Vector2.zero;
+            content.sizeDelta = new Vector2(0f, 0f);
+            scroll.content = content;
+            return content;
+        }
+
+        private void BuildQuickOpenPanel()
+        {
+            _quickOpenOverlay = UiFactory.CreateRect("Quick Open Overlay", _window);
+            _quickOpenOverlay.anchorMin = Vector2.zero;
+            _quickOpenOverlay.anchorMax = Vector2.one;
+            _quickOpenOverlay.offsetMin = Vector2.zero;
+            _quickOpenOverlay.offsetMax = Vector2.zero;
+
+            Image dim = _quickOpenOverlay.gameObject.AddComponent<Image>();
+            dim.color = new Color(0f, 0f, 0f, 0.35f);
+            dim.sprite = null;
+            dim.raycastTarget = true;
+
+            Button backdrop = _quickOpenOverlay.gameObject.AddComponent<Button>();
+            backdrop.targetGraphic = dim;
+            backdrop.transition = Selectable.Transition.None;
+            backdrop.navigation = new Navigation { mode = Navigation.Mode.None };
+            backdrop.onClick.AddListener(() => CloseQuickOpen(true));
+
+            _quickOpenPanel = UiFactory.CreateRect("Quick Open Panel", _quickOpenOverlay);
+            _quickOpenPanel.anchorMin = new Vector2(0.5f, 1f);
+            _quickOpenPanel.anchorMax = new Vector2(0.5f, 1f);
+            _quickOpenPanel.pivot = new Vector2(0.5f, 1f);
+            _quickOpenPanel.anchoredPosition = new Vector2(0f, -48f);
+            _quickOpenPanel.sizeDelta = new Vector2(780f, 510f);
+
+            Image background = _quickOpenPanel.gameObject.AddComponent<Image>();
+            background.color = VsCodeTheme.SidebarBackground;
+            background.sprite = null;
+            background.raycastTarget = true;
+
+            Outline outline = _quickOpenPanel.gameObject.AddComponent<Outline>();
+            outline.effectColor = VsCodeTheme.StrongBorder;
+            outline.effectDistance = new Vector2(1f, 1f);
+
+            _quickOpenTitle = UiFactory.CreateText(
+                _quickOpenPanel,
+                "Quick Open Title",
+                L.T("快速打开", "Quick Open"),
+                VsCodeTheme.UiFont,
+                PanelSecondaryFont(),
+                VsCodeTheme.TextMuted,
+                TextAlignmentOptions.Left,
+                false);
+            SetTopLeft(_quickOpenTitle.rectTransform, 14f, 8f, 752f, 24f);
+            _quickOpenTitle.overflowMode = TextOverflowModes.Ellipsis;
+
+            float inputHeight = Mathf.Ceil(PanelPrimaryFont() * 1.55f) + 6f;
+            _quickOpenInput = UiFactory.CreateInputField(
+                _quickOpenPanel,
+                "Quick Open Input",
+                VsCodeTheme.UiFont,
+                PanelPrimaryFont(),
+                false,
+                L.T("输入类名、方法或命令…", "Type a class, method or command…"),
+                VsCodeTheme.InputBackground,
+                VsCodeTheme.TextPrimary,
+                VsCodeTheme.TextFaint,
+                8f,
+                4f,
+                false);
+            SetTopLeft(
+                _quickOpenInput.GetComponent<RectTransform>(),
+                12f,
+                36f,
+                756f,
+                inputHeight);
+            _quickOpenInput.onValueChanged.AddListener(OnQuickOpenQueryChanged);
+
+            float rowTop = 36f + inputHeight + 10f;
+            const float rowHeight = 32f;
+            const float rowWidth = 764f - SearchScrollbarWidth;
+            for (int i = 0; i < QuickOpenVisibleRows; i++)
+            {
+                RectTransform row = TopLeft(
+                    _quickOpenPanel,
+                    "Quick Row " + i,
+                    8f,
+                    rowTop + i * rowHeight,
+                    rowWidth,
+                    rowHeight);
+                Image rowBackground = row.gameObject.AddComponent<Image>();
+                rowBackground.color = Transparent;
+                rowBackground.sprite = null;
+                rowBackground.raycastTarget = true;
+
+                Button button = row.gameObject.AddComponent<Button>();
+                button.targetGraphic = rowBackground;
+                button.transition = Selectable.Transition.None;
+                button.navigation = new Navigation { mode = Navigation.Mode.None };
+                int rowIndex = i;
+                button.onClick.AddListener(() => ActivateQuickOpenRow(rowIndex));
+
+                HoverTint hover = row.gameObject.AddComponent<HoverTint>();
+                hover.Target = rowBackground;
+                hover.NormalColor = Transparent;
+                hover.HoverColor = VsCodeTheme.HoverBackground;
+
+                TextMeshProUGUI title = UiFactory.CreateText(
+                    row,
+                    "Quick Row Title",
+                    string.Empty,
+                    VsCodeTheme.UiFont,
+                    PanelSecondaryFont(),
+                    VsCodeTheme.TextPrimary,
+                    TextAlignmentOptions.Left,
+                    false);
+                PlaceLeft(title.rectTransform, 10f, 0f, 380f, 32f);
+                title.overflowMode = TextOverflowModes.Ellipsis;
+
+                TextMeshProUGUI detail = UiFactory.CreateText(
+                    row,
+                    "Quick Row Detail",
+                    string.Empty,
+                    VsCodeTheme.UiFont,
+                    PanelSmallFont(),
+                    VsCodeTheme.TextMuted,
+                    TextAlignmentOptions.Right,
+                    false);
+                PlaceLeft(detail.rectTransform, 396f, 0f, rowWidth - 406f, rowHeight);
+                detail.overflowMode = TextOverflowModes.Ellipsis;
+
+                row.gameObject.SetActive(false);
+                _quickOpenRows.Add(new QuickOpenRow
+                {
+                    Root = row,
+                    Background = rowBackground,
+                    Hover = hover,
+                    Button = button,
+                    Title = title,
+                    Detail = detail
+                });
+            }
+
+            float rowsBottom = rowTop + QuickOpenVisibleRows * rowHeight;
+            _quickOpenPanel.sizeDelta = new Vector2(780f, rowsBottom + 34f);
+            _quickOpenScrollbar = CreateListScrollbar(
+                _quickOpenPanel, rowTop, 34f, Scrollbar.Direction.TopToBottom, SearchScrollbarWidth);
+            _quickOpenScrollbar.onValueChanged.AddListener(value =>
+                ScrollQuickOpenTo(Mathf.RoundToInt(value * (_quickOpenFiltered.Count - QuickOpenVisibleRows))));
+            _quickOpenScrollbar.gameObject.AddComponent<ScrollbarInputFocus>().Input = _quickOpenInput;
+            _quickOpenPanel.gameObject.AddComponent<ScrollWheelHandler>().Scrolled = ScrollQuickOpen;
+            _quickOpenInput.gameObject.AddComponent<ScrollWheelHandler>().Scrolled = ScrollQuickOpen;
+            _quickOpenHint = UiFactory.CreateText(
+                _quickOpenPanel,
+                "Quick Open Hint",
+                L.T("↑↓ 选择 · Enter 确认 · Esc 取消", "↑↓ Select · Enter Open · Esc Cancel"),
+                VsCodeTheme.UiFont,
+                PanelSmallFont(),
+                VsCodeTheme.TextMuted,
+                TextAlignmentOptions.Left,
+                false);
+            SetTopLeft(
+                _quickOpenHint.rectTransform,
+                14f,
+                rowsBottom + 4f,
+                752f,
+                22f);
+
+            _quickOpenOverlay.gameObject.SetActive(false);
+        }
+
+        private void BuildFindPanel()
+        {
+            // Match the configured code font size minus two (clamped), and size the
+            // bar/inputs so the larger font is not clipped.
+            float editorFont = GetEditorFontSize();
+            float findFont = Mathf.Clamp(editorFont - 2f, 11f, 30f);
+            float smallFont = Mathf.Clamp(findFont * 0.75f, 10f, 20f);
+            float buttonFont = smallFont / Mathf.Max(0.01f, UiFactory.FontScale);
+            float inputHeight = Mathf.Ceil(findFont * 1.55f) + 6f;
+            const float topPad = 6f;
+            const float gap = 4f;
+            float inputWidth = Mathf.Clamp(findFont * 11f, 220f, 360f);
+            float countWidth = Mathf.Clamp(smallFont * 4.2f, 56f, 90f);
+            float toggleWidth = Mathf.Clamp(smallFont * 2.1f, 34f, 48f);
+            float replaceButtonWidth = Mathf.Clamp(smallFont * 3.3f + 18f, 72f, 110f);
+            float replaceAllWidth = Mathf.Clamp(smallFont * 5.4f + 18f, 104f, 150f);
+
+            float row1Width = 8f + toggleWidth + gap + inputWidth + gap + countWidth + gap +
+                              toggleWidth + gap + toggleWidth + gap + toggleWidth + gap +
+                              toggleWidth + gap + toggleWidth + 8f;
+            float row2Width = 8f + inputWidth + gap + replaceButtonWidth + gap +
+                              replaceAllWidth + 8f;
+            _findPanelWidth = Mathf.Max(row1Width, row2Width);
+            _findPanelFindHeight = topPad + inputHeight + topPad;
+            _findPanelReplaceHeight = topPad + inputHeight + gap + inputHeight + topPad;
+
+            _findPanel = UiFactory.CreateRect("Find Panel", _codeHost);
+            _findPanel.anchorMin = new Vector2(1f, 1f);
+            _findPanel.anchorMax = new Vector2(1f, 1f);
+            _findPanel.pivot = new Vector2(1f, 1f);
+            _findPanel.anchoredPosition = new Vector2(-24f, -8f);
+            _findPanel.sizeDelta = new Vector2(_findPanelWidth, _findPanelFindHeight);
+
+            Image background = _findPanel.gameObject.AddComponent<Image>();
+            background.color = VsCodeTheme.SidebarBackground;
+            background.sprite = null;
+            background.raycastTarget = true;
+
+            Outline outline = _findPanel.gameObject.AddComponent<Outline>();
+            outline.effectColor = VsCodeTheme.StrongBorder;
+            outline.effectDistance = new Vector2(1f, 1f);
+
+            float x = 8f;
+            float rowY = -topPad;
+            _findReplaceArrowButton = CreateFindButton(
+                _findPanel,
+                "Replace Toggle",
+                "▶",
+                x,
+                rowY,
+                toggleWidth,
+                inputHeight,
+                buttonFont,
+                ToggleFindReplace);
+            x += toggleWidth + gap;
+
+            _findInput = UiFactory.CreateInputField(
+                _findPanel,
+                "Find Input",
+                VsCodeTheme.UiFont,
+                findFont,
+                false,
+                L.T("查找当前文件", "Find in file"),
+                VsCodeTheme.InputBackground,
+                VsCodeTheme.TextPrimary,
+                VsCodeTheme.TextMuted,
+                8f,
+                3f,
+                false);
+            RectTransform findRect = _findInput.GetComponent<RectTransform>();
+            PlaceTopLeft(findRect, x, rowY, inputWidth, inputHeight);
+            _findInput.onValueChanged.AddListener(OnFindQueryChanged);
+            x += inputWidth + gap;
+
+            _findCountText = UiFactory.CreateText(
+                _findPanel,
+                "Find Count",
+                "0/0",
+                VsCodeTheme.UiFont,
+                smallFont,
+                VsCodeTheme.TextMuted,
+                TextAlignmentOptions.Left,
+                false);
+            PlaceTopLeft(_findCountText.rectTransform, x, rowY, countWidth, inputHeight);
+            x += countWidth + gap;
+
+            _matchCaseButton = CreateFindButton(
+                _findPanel,
+                "Match Case",
+                "Aa",
+                x,
+                rowY,
+                toggleWidth,
+                inputHeight,
+                buttonFont,
+                ToggleMatchCase);
+            x += toggleWidth + gap;
+            _wholeWordButton = CreateFindButton(
+                _findPanel,
+                "Whole Word",
+                "W",
+                x,
+                rowY,
+                toggleWidth,
+                inputHeight,
+                buttonFont,
+                ToggleWholeWord);
+            x += toggleWidth + gap;
+            _findPrevButton = CreateFindButton(
+                _findPanel,
+                "Find Previous",
+                "↑",
+                x,
+                rowY,
+                toggleWidth,
+                inputHeight,
+                buttonFont,
+                () =>
+                {
+                    FindStep(-1);
+                    FocusAuxInput(_findInput, false);
+                });
+            x += toggleWidth + gap;
+            _findNextButton = CreateFindButton(
+                _findPanel,
+                "Find Next",
+                "↓",
+                x,
+                rowY,
+                toggleWidth,
+                inputHeight,
+                buttonFont,
+                () =>
+                {
+                    FindStep(1);
+                    FocusAuxInput(_findInput, false);
+                });
+            x += toggleWidth + gap;
+            _findCloseButton = CreateFindButton(
+                _findPanel,
+                "Find Close",
+                "×",
+                x,
+                rowY,
+                toggleWidth,
+                inputHeight,
+                buttonFont,
+                () => CloseFind(true));
+
+            _findReplaceRow = UiFactory.CreateRect("Replace Row", _findPanel);
+            _findReplaceRow.anchorMin = new Vector2(0f, 1f);
+            _findReplaceRow.anchorMax = new Vector2(0f, 1f);
+            _findReplaceRow.pivot = new Vector2(0f, 1f);
+            _findReplaceRow.anchoredPosition = new Vector2(
+                0f,
+                -(topPad + inputHeight + gap));
+            _findReplaceRow.sizeDelta = new Vector2(_findPanelWidth, inputHeight);
+
+            _replaceInput = UiFactory.CreateInputField(
+                _findReplaceRow,
+                "Replace Input",
+                VsCodeTheme.UiFont,
+                findFont,
+                false,
+                L.T("替换为", "Replace with"),
+                VsCodeTheme.InputBackground,
+                VsCodeTheme.TextPrimary,
+                VsCodeTheme.TextMuted,
+                8f,
+                3f,
+                false);
+            RectTransform replaceRect = _replaceInput.GetComponent<RectTransform>();
+            PlaceTopLeft(replaceRect, 8f, 0f, inputWidth, inputHeight);
+            float replaceX = 8f + inputWidth + gap;
+            _replaceButton = CreateFindButton(
+                _findReplaceRow,
+                "Replace",
+                L.T("替换", "Replace"),
+                replaceX,
+                0f,
+                replaceButtonWidth,
+                inputHeight,
+                buttonFont,
+                ReplaceCurrentMatch);
+            replaceX += replaceButtonWidth + gap;
+            _replaceAllButton = CreateFindButton(
+                _findReplaceRow,
+                "Replace All",
+                L.T("全部替换", "Replace all"),
+                replaceX,
+                0f,
+                replaceAllWidth,
+                inputHeight,
+                buttonFont,
+                ReplaceAllMatches);
+
+            _findReplaceRow.gameObject.SetActive(false);
+            _findPanel.gameObject.SetActive(false);
+            SetFindToggleVisual(_matchCaseButton, false);
+            SetFindToggleVisual(_wholeWordButton, false);
+            UpdateFindReplaceArrow();
+            _auxKeyHandler = HandleAuxKey;
+            CodeEditorControl.AuxKeyHandler = _auxKeyHandler;
+        }
+
+        private Button CreateFindButton(
+            Transform parent,
+            string name,
+            string label,
+            float x,
+            float y,
+            float width,
+            float height,
+            float fontSize,
+            Action action)
+        {
+            Button button = UiFactory.CreateButton(
+                parent,
+                name,
+                label,
+                VsCodeTheme.UiFont,
+                fontSize,
+                Transparent,
+                VsCodeTheme.HoverBackground,
+                VsCodeTheme.TextPrimary,
+                action);
+            RectTransform rect = button.GetComponent<RectTransform>();
+            PlaceTopLeft(rect, x, y, width, height);
+            TextMeshProUGUI text = button.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (text != null)
+            {
+                text.rectTransform.offsetMin = new Vector2(2f, 0f);
+                text.rectTransform.offsetMax = new Vector2(-2f, 0f);
+            }
+
+            return button;
+        }
+
+        private static void PlaceTopLeft(
+            RectTransform rect,
+            float x,
+            float y,
+            float width,
+            float height)
+        {
+            rect.anchorMin = new Vector2(0f, 1f);
+            rect.anchorMax = new Vector2(0f, 1f);
+            rect.pivot = new Vector2(0f, 1f);
+            rect.anchoredPosition = new Vector2(x, y);
+            rect.sizeDelta = new Vector2(width, height);
+        }
+
+        private bool HandleAuxKey(TMP_InputField input, Event evt)
+        {
+            if (input == _shortcutFilter)
+            {
+                if (evt != null && evt.type == EventType.KeyDown && evt.keyCode == KeyCode.Escape &&
+                    _confirmDialog == null && string.IsNullOrEmpty(Input.compositionString))
+                {
+                    CloseReference();
+                    return true;
+                }
+                return false;
+            }
+
+            // The TMP patch is shared with the game. Only claim keys from our own fields.
+            if (input != _quickOpenInput && input != _findInput && input != _replaceInput &&
+                input != _searchInput && input != _searchReplaceInput && input != _nameInput &&
+                input != _classInput && input != _methodInput)
+            {
+                return false;
+            }
+
+            if (_confirmDialog != null || _referenceOverlay.gameObject.activeSelf)
+            {
+                return true;
+            }
+
+            if (evt == null || evt.type != EventType.KeyDown)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrEmpty(Input.compositionString))
+            {
+                return false;
+            }
+
+            bool ctrl = evt.control || evt.command;
+            if (_quickOpenVisible && input == _quickOpenInput)
+            {
+                if (evt.keyCode == KeyCode.Escape)
+                {
+                    CloseQuickOpen(true);
+                    return true;
+                }
+
+                if (evt.keyCode == KeyCode.UpArrow)
+                {
+                    MoveQuickOpen(-1);
+                    return true;
+                }
+
+                if (evt.keyCode == KeyCode.DownArrow)
+                {
+                    MoveQuickOpen(1);
+                    return true;
+                }
+
+                if (evt.keyCode == KeyCode.Tab)
+                {
+                    MoveQuickOpen(evt.shift ? -1 : 1);
+                    return true;
+                }
+
+                if (evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter)
+                {
+                    ActivateQuickOpenSelection();
+                    return true;
+                }
+
+                if (ctrl)
+                {
+                    if (evt.keyCode == KeyCode.A ||
+                        evt.keyCode == KeyCode.C ||
+                        evt.keyCode == KeyCode.V ||
+                        evt.keyCode == KeyCode.X ||
+                        evt.keyCode == KeyCode.Backspace ||
+                        evt.keyCode == KeyCode.Delete)
+                    {
+                        return false;
+                    }
+
+                    if (evt.keyCode == KeyCode.P)
+                    {
+                        OpenQuickOpen(_quickOpenMode == QuickOpenMode.Commands
+                            ? QuickOpenMode.QuickOpen
+                            : QuickOpenMode.Commands);
+                        return true;
+                    }
+
+                    if (evt.keyCode == KeyCode.F)
+                    {
+                        bool global = evt.shift;
+                        CloseQuickOpen(false);
+                        if (global)
+                        {
+                            OpenGlobalSearch();
+                        }
+                        else
+                        {
+                            OpenFind(false);
+                        }
+
+                        return true;
+                    }
+
+                    return true;
+                }
+
+                return false;
+            }
+
+            if (HandleWorkbenchShortcut(evt))
+            {
+                return true;
+            }
+
+            bool isFind = input == _findInput;
+            bool isReplace = input == _replaceInput;
+            if (!isFind && !isReplace)
+            {
+                return false;
+            }
+
+            if (ctrl && evt.keyCode == KeyCode.F)
+            {
+                if (evt.shift)
+                {
+                    OpenGlobalSearch();
+                    return true;
+                }
+
+                OpenFind(false);
+                return true;
+            }
+
+            if (ctrl && evt.keyCode == KeyCode.P)
+            {
+                OpenQuickOpen(evt.shift
+                    ? QuickOpenMode.Commands
+                    : QuickOpenMode.QuickOpen);
+                return true;
+            }
+
+            if (ctrl)
+            {
+                if (evt.keyCode == KeyCode.S)
+                {
+                    HideSuggestions();
+                    Save();
+                    return true;
+                }
+
+                if (evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter)
+                {
+                    Compile();
+                    return true;
+                }
+
+                // Let TMP handle its native clipboard/selection shortcuts; consume other
+                // Ctrl chords so TMP does not append their control character.
+                if (evt.keyCode == KeyCode.A ||
+                    evt.keyCode == KeyCode.C ||
+                    evt.keyCode == KeyCode.V ||
+                    evt.keyCode == KeyCode.X ||
+                    evt.keyCode == KeyCode.Backspace ||
+                    evt.keyCode == KeyCode.Delete)
+                {
+                    return false;
+                }
+
+                return true;
+            }
+
+            if (evt.keyCode == KeyCode.Escape)
+            {
+                CloseFind(true);
+                return true;
+            }
+
+            if (evt.keyCode == KeyCode.F3)
+            {
+                FindStep(evt.shift ? -1 : 1);
+                return true;
+            }
+
+            if (evt.keyCode == KeyCode.Return || evt.keyCode == KeyCode.KeypadEnter)
+            {
+                if (isFind)
+                {
+                    FindStep(evt.shift ? -1 : 1);
+                }
+                else if (evt.shift)
+                {
+                    FindStep(-1);
+                }
+                else
+                {
+                    ReplaceCurrentMatch();
+                }
+
+                return true;
+            }
+
+            return false;
+        }
+
+        private void OpenQuickOpen(QuickOpenMode mode, List<QuickOpenItem> choices = null)
+        {
+            if (_quickOpenOverlay == null || _confirmDialog != null)
+            {
+                return;
+            }
+
+            HideSuggestions();
+            _focusCountdown = 0;
+            _quickOpenMode = mode;
+            _quickOpenVisible = true;
+            _quickOpenOverlay.gameObject.SetActive(true);
+            _quickOpenOverlay.SetAsLastSibling();
+            _quickOpenTitle.text = mode == QuickOpenMode.Templates
+                ? L.T("从模板新建类", "New class from template")
+                : (mode == QuickOpenMode.Commands ? L.T("命令面板", "Command Palette") : L.T("快速打开", "Quick Open"));
+            TextMeshProUGUI placeholder = _quickOpenInput.placeholder as TextMeshProUGUI;
+            if (placeholder != null)
+            {
+                placeholder.text = mode == QuickOpenMode.Templates
+                    ? L.T("输入模板名称…", "Type a template name…")
+                    : (mode == QuickOpenMode.Commands
+                        ? L.T("输入命令…", "Type a command…")
+                        : L.T("输入类名、方法或命令…", "Type a class, method or command…"));
+            }
+
+            if (mode == QuickOpenMode.Symbols)
+            {
+                _quickOpenTitle.text = L.T("转到符号 · ", "Go to Symbol · ") + GetIdentifierText(_classInput, "MyExpression") + ".cs";
+                if (placeholder != null)
+                {
+                    placeholder.text = L.T("输入当前文件的类名或方法名…", "Type a class or method in this file…");
+                }
+            }
+
+            if (_referenceOverlay.gameObject.activeSelf)
+            {
+                _referenceOverlay.gameObject.SetActive(false);
+                RestoreActivity();
+            }
+
+            if (mode == QuickOpenMode.Definitions)
+            {
+                _quickOpenTitle.text = L.T("选择要跳转的定义", "Choose a definition");
+                if (placeholder != null) placeholder.text = L.T("筛选文件或声明…", "Filter files or declarations…");
+                _quickOpenItems.Clear();
+                _quickOpenItems.AddRange(choices);
+            }
+            else
+            {
+                BuildQuickOpenItems(mode);
+            }
+            _quickOpenInput.SetTextWithoutNotify(string.Empty);
+            FilterQuickOpenItems();
+            FocusAuxInput(_quickOpenInput, true);
+        }
+
+        private void CloseQuickOpen(bool focusEditor)
+        {
+            if (!_quickOpenVisible)
+            {
+                return;
+            }
+
+            _quickOpenVisible = false;
+            if (_quickOpenOverlay != null)
+            {
+                _quickOpenOverlay.gameObject.SetActive(false);
+            }
+
+            if (!focusEditor)
+            {
+                return;
+            }
+
+            if (_findVisible)
+            {
+                FocusAuxInput(_findReplaceVisible ? _replaceInput : _findInput, false);
+            }
+            else if (_editor != null)
+            {
+                _editor.Focus();
+                _focusCountdown = 1;
+            }
+        }
+
+        private void OnQuickOpenQueryChanged(string value)
+        {
+            if (!_quickOpenVisible)
+            {
+                return;
+            }
+
+            FilterQuickOpenItems();
+        }
+
+        private void BuildQuickOpenItems(QuickOpenMode mode)
+        {
+            _quickOpenItems.Clear();
+            if (mode == QuickOpenMode.Templates)
+            {
+                var templates = CodeTemplates.All;
+                for (int i = 0; i < templates.Length; i++)
+                {
+                    CodeTemplate template = templates[i];
+                    _quickOpenItems.Add(new QuickOpenItem
+                    {
+                        Title = template.Title,
+                        Detail = template.Description,
+                        Action = () => CreateClassFromTemplate(template)
+                    });
+                }
+
+                return;
+            }
+
+            if (mode == QuickOpenMode.Symbols)
+            {
+                // Parse on request as the last keystroke can still be pending in TMP.
+                foreach (OutlineEntry entry in CodeOutline.Parse(_editor.Text))
+                {
+                    int position = entry.NameStart;
+                    _quickOpenItems.Add(new QuickOpenItem
+                    {
+                        Title = entry.Name,
+                        Detail = (entry.Kind == OutlineKind.Class ? L.T("类型", "Type") : L.T("方法", "Method")) + L.T(" · 第 ", " · Line ") + entry.Line + L.T(" 行", ""),
+                        Action = () => _editor.JumpToPosition(position)
+                    });
+                }
+
+                return;
+            }
+
+            if (mode == QuickOpenMode.QuickOpen)
+            {
+                List<VZCodeCSharpExpression> definitions = GetDefinitionList();
+                for (int d = 0; d < definitions.Count; d++)
+                {
+                    VZCodeCSharpExpression definition = definitions[d];
+                    string className = GetEffectiveClassName(definition);
+                    VZCodeCSharpExpression capturedDefinition = definition;
+                    _quickOpenItems.Add(new QuickOpenItem
+                    {
+                        Title = className + ".cs",
+                        Detail = L.T("类", "Class"),
+                        Action = () => OpenQuickOpenTarget(capturedDefinition, -1)
+                    });
+
+                    List<OutlineEntry> outline = CodeOutline.Parse(GetEffectiveCode(definition));
+                    for (int m = 0; m < outline.Count; m++)
+                    {
+                        OutlineEntry entry = outline[m];
+                        if (entry.Kind != OutlineKind.Method)
+                        {
+                            continue;
+                        }
+
+                        int position = entry.NameStart;
+                        _quickOpenItems.Add(new QuickOpenItem
+                        {
+                            Title = entry.Name,
+                            Detail = className + L.T(" › 方法", " › Method"),
+                            Action = () => OpenQuickOpenTarget(capturedDefinition, position)
+                        });
+                    }
+                }
+            }
+
+            AddQuickOpenCommand(L.T("新建类", "New class"), CreateNewClass);
+            AddQuickOpenCommand(L.T("从模板新建类…", "New class from template…"), OpenTemplatePicker);
+            AddQuickOpenCommand(L.T("复制当前类", "Duplicate current class"), DuplicateCurrentClass);
+            AddQuickOpenCommand(L.T("从 C# 文件导入类", "Import class from C# file"), ImportClassFromFile);
+            AddQuickOpenCommand(L.T("导出当前类为 C# 文件", "Export class as C# file"), ExportCurrentClass);
+            AddQuickOpenCommand(L.T("从文件夹批量导入 C# 文件", "Import C# files from folder"), ImportClassesFromFolder);
+            AddQuickOpenCommand(L.T("打开 VZCode 数据文件夹", "Open VZCode data folder"), OpenDataFolder);
+            AddQuickOpenCommand(L.T("删除当前类", "Delete current class"), DeleteCurrentClass);
+            AddQuickOpenCommand(L.T("格式化文档（Shift+Alt+F）", "Format document (Shift+Alt+F)"), FormatDocument);
+            AddQuickOpenCommand(L.T("查找（Ctrl+F）", "Find (Ctrl+F)"), () => OpenFind(false));
+            AddQuickOpenCommand(L.T("替换（Ctrl+H）", "Replace (Ctrl+H)"), () => OpenFind(true));
+            AddQuickOpenCommand(L.T("显示或隐藏侧栏（Ctrl+B）", "Toggle sidebar (Ctrl+B)"), ToggleSidebar);
+            AddQuickOpenCommand(L.T("资源管理器（Ctrl+Shift+E）", "Explorer (Ctrl+Shift+E)"), ShowEditorView);
+            AddQuickOpenCommand(L.T("查看运行时错误", "Show runtime errors"), () => ShowReference(ReferencePage.Runtime));
+            AddQuickOpenCommand(L.T("切换问题面板（Ctrl+Shift+M）", "Toggle problems (Ctrl+Shift+M)"), ShowProblemsFromBadge);
+            AddQuickOpenCommand(L.T("全局搜索（Ctrl+Shift+F）", "Search all files (Ctrl+Shift+F)"), OpenGlobalSearch);
+            AddQuickOpenCommand(L.T("转到当前文件的符号（Ctrl+Shift+O）", "Go to symbol in file (Ctrl+Shift+O)"), () => OpenQuickOpen(QuickOpenMode.Symbols));
+            AddQuickOpenCommand(L.T("跳转到行（Ctrl+G）", "Go to line (Ctrl+G)"), GoToLine);
+            AddQuickOpenCommand(L.T("跳转到定义（F12 / Ctrl+单击）", "Go to definition (F12 / Ctrl+click)"), () => GoToDefinition(_editor.CaretPosition));
+            AddQuickOpenCommand(L.T("切换自动换行（Alt+Z）", "Toggle word wrap (Alt+Z)"), ToggleWordWrap);
+            AddQuickOpenCommand(L.T("折叠当前代码块（Ctrl+Shift+[）", "Fold block (Ctrl+Shift+[)"), () => FoldCurrent(true));
+            AddQuickOpenCommand(L.T("展开当前代码块（Ctrl+Shift+]）", "Unfold block (Ctrl+Shift+])"), () => FoldCurrent(false));
+            AddQuickOpenCommand(L.T("展开全部代码块", "Unfold all blocks"), _editor.ExpandAll);
+            AddQuickOpenCommand(L.T("切换自动编译", "Toggle automatic compilation"), ToggleAutoCompile);
+            AddQuickOpenCommand(L.T("编辑器设置", "Editor settings"), () => ShowReference(ReferencePage.Settings));
+            AddQuickOpenCommand(L.T("查看教程", "Open tutorial"), () => ShowReference(ReferencePage.Tutorial));
+            AddQuickOpenCommand(L.T("查看快捷键（F1）", "Keyboard shortcuts (F1)"), () => ShowReference(ReferencePage.Shortcuts));
+            AddQuickOpenCommand(L.T("编译（Ctrl+Enter）", "Compile (Ctrl+Enter)"), Compile);
+            AddQuickOpenCommand(L.T("保存（Ctrl+S）", "Save (Ctrl+S)"), Save);
+        }
+
+        private void AddQuickOpenCommand(string title, Action action)
+        {
+            _quickOpenItems.Add(new QuickOpenItem
+            {
+                Title = title,
+                Detail = L.T("命令", "Command"),
+                Action = action,
+                IsCommand = true
+            });
+        }
+
+        private void FilterQuickOpenItems()
+        {
+            _quickOpenIndex = 0;
+            _quickOpenOffset = 0;
+            _quickOpenWheelRemainder = 0f;
+            string query = _quickOpenInput == null
+                ? string.Empty
+                : (_quickOpenInput.text ?? string.Empty).Trim();
+            bool commandsOnly = _quickOpenMode == QuickOpenMode.QuickOpen && query.StartsWith(">", StringComparison.Ordinal);
+            if (commandsOnly)
+            {
+                query = query.Substring(1).TrimStart();
+            }
+
+            _quickOpenFiltered.Clear();
+            if (query.Length == 0 && !commandsOnly)
+            {
+                _quickOpenFiltered.AddRange(_quickOpenItems);
+            }
+            else
+            {
+                List<QuickOpenItem> prefix = new List<QuickOpenItem>();
+                List<QuickOpenItem> contains = new List<QuickOpenItem>();
+                for (int i = 0; i < _quickOpenItems.Count; i++)
+                {
+                    QuickOpenItem item = _quickOpenItems[i];
+                    if (commandsOnly && !item.IsCommand)
+                    {
+                        continue;
+                    }
+
+                    string title = item.Title ?? string.Empty;
+                    string detail = item.Detail ?? string.Empty;
+                    if (title.StartsWith(query, StringComparison.OrdinalIgnoreCase))
+                    {
+                        prefix.Add(item);
+                    }
+                    else if (title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             detail.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        contains.Add(item);
+                    }
+                }
+
+                _quickOpenFiltered.AddRange(prefix);
+                _quickOpenFiltered.AddRange(contains);
+            }
+
+            int count = _quickOpenFiltered.Count;
+            int maxOffset = count - QuickOpenVisibleRows;
+            _quickOpenScrollbar.gameObject.SetActive(maxOffset > 0);
+            _quickOpenScrollbar.SetValueWithoutNotify(0f);
+            if (maxOffset > 0)
+            {
+                _quickOpenScrollbar.numberOfSteps = maxOffset + 1;
+                _quickOpenScrollbar.size = Mathf.Max(0.05f, QuickOpenVisibleRows / (float)count);
+            }
+
+            RefreshQuickOpenRows();
+        }
+
+        private void ScrollQuickOpen(float delta)
+        {
+            _quickOpenWheelRemainder -= delta * 3f;
+            int rows = (int)_quickOpenWheelRemainder;
+            _quickOpenWheelRemainder -= rows;
+            ScrollQuickOpenTo(_quickOpenOffset + rows);
+        }
+
+        private void ScrollQuickOpenTo(int offset)
+        {
+            int maxOffset = _quickOpenFiltered.Count - QuickOpenVisibleRows;
+            if (maxOffset <= 0)
+            {
+                return;
+            }
+
+            offset = Mathf.Clamp(offset, 0, maxOffset);
+            if (offset == _quickOpenOffset)
+            {
+                return;
+            }
+
+            // Keep Enter tied to a visible item when the old selection leaves the list.
+            _quickOpenOffset = offset;
+            _quickOpenIndex = Mathf.Clamp(_quickOpenIndex, offset, offset + QuickOpenVisibleRows - 1);
+            RefreshQuickOpenRows();
+        }
+
+        private void RefreshQuickOpenRows()
+        {
+            int count = _quickOpenFiltered.Count;
+            int maxOffset = count - QuickOpenVisibleRows;
+            if (maxOffset > 0)
+            {
+                // Keyboard navigation only scrolls when it crosses the visible rows.
+                _quickOpenOffset = Mathf.Clamp(_quickOpenOffset,
+                    _quickOpenIndex - QuickOpenVisibleRows + 1, _quickOpenIndex);
+                _quickOpenScrollbar.SetValueWithoutNotify(_quickOpenOffset / (float)maxOffset);
+            }
+
+            for (int i = 0; i < _quickOpenRows.Count; i++)
+            {
+                QuickOpenRow row = _quickOpenRows[i];
+                int itemIndex = _quickOpenOffset + i;
+                bool hasItem = itemIndex >= 0 && itemIndex < count;
+                row.Root.gameObject.SetActive(hasItem);
+                if (!hasItem)
+                {
+                    continue;
+                }
+
+                QuickOpenItem item = _quickOpenFiltered[itemIndex];
+                bool selected = itemIndex == _quickOpenIndex;
+                row.Title.richText = false;
+                row.Title.text = item.Title ?? string.Empty;
+                row.Detail.text = item.Detail ?? string.Empty;
+                row.Background.color = selected
+                    ? VsCodeTheme.SelectedBackground
+                    : Transparent;
+                if (row.Hover != null)
+                {
+                    row.Hover.NormalColor = selected
+                        ? VsCodeTheme.SelectedBackground
+                        : Transparent;
+                    row.Hover.HoverColor = VsCodeTheme.HoverBackground;
+                }
+
+                row.Title.color = selected ? VsCodeTheme.TextBright : VsCodeTheme.TextPrimary;
+                row.Detail.color = selected ? VsCodeTheme.TextPrimary : VsCodeTheme.TextMuted;
+            }
+
+            if (_quickOpenHint != null)
+            {
+                if (count == 0)
+                {
+                    _quickOpenHint.text = L.T("没有匹配项", "No results");
+                }
+                else if (count > QuickOpenVisibleRows)
+                {
+                    _quickOpenHint.text =
+                        L.T("共 ", "") + count + L.T(" 项 · 滚轮浏览 · ↑↓ 选择 · Enter 确认 · Esc 取消", " results · Scroll to browse · ↑↓ Select · Enter Open · Esc Cancel");
+                }
+                else
+                {
+                    _quickOpenHint.text = L.T("↑↓ 选择 · Enter 确认 · Esc 取消", "↑↓ Select · Enter Open · Esc Cancel");
+                }
+            }
+        }
+
+        private void MoveQuickOpen(int delta)
+        {
+            int count = _quickOpenFiltered.Count;
+            if (count == 0)
+            {
+                return;
+            }
+
+            _quickOpenIndex = (_quickOpenIndex + delta) % count;
+            if (_quickOpenIndex < 0)
+            {
+                _quickOpenIndex += count;
+            }
+
+            RefreshQuickOpenRows();
+        }
+
+        private void ActivateQuickOpenRow(int rowIndex)
+        {
+            int itemIndex = _quickOpenOffset + rowIndex;
+            if (itemIndex < 0 || itemIndex >= _quickOpenFiltered.Count)
+            {
+                return;
+            }
+
+            _quickOpenIndex = itemIndex;
+            ActivateQuickOpenSelection();
+        }
+
+        private void ActivateQuickOpenSelection()
+        {
+            if (_quickOpenFiltered.Count == 0)
+            {
+                return;
+            }
+
+            int index = Mathf.Clamp(_quickOpenIndex, 0, _quickOpenFiltered.Count - 1);
+            QuickOpenItem item = _quickOpenFiltered[index];
+            CloseQuickOpen(false);
+            if (item == null || item.Action == null)
+            {
+                return;
+            }
+
+            try
+            {
+                item.Action();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[VZCode] Quick open action failed: " + ex);
+                ShowTransientStatus(L.T("操作失败：", "Action failed: ") + ex.Message, VsCodeTheme.StatusError, 4f);
+            }
+        }
+
+        private void OpenQuickOpenTarget(VZCodeCSharpExpression definition, int position)
+        {
+            if (definition == null)
+            {
+                return;
+            }
+
+            if (!ReferenceEquals(definition, _expression))
+            {
+                if (!SwitchToDefinition(definition))
+                {
+                    return;
+                }
+            }
+
+            if (_editor != null && position >= 0)
+            {
+                _editor.JumpToPosition(
+                    Mathf.Clamp(position, 0, (_editor.Text ?? string.Empty).Length));
+            }
+
+            _focusCountdown = 1;
+        }
+
+        private void OpenGlobalSearch()
+        {
+            if (_confirmDialog != null)
+            {
+                return;
+            }
+
+            _referenceOverlay.gameObject.SetActive(false);
+
+            _focusCountdown = 0;
+            EnsureSidebarVisible();
+            SetSidebarView("SEARCH");
+            SelectActivity(_searchActivity);
+            _searchAllClasses = true;
+            UpdateSearchScopeVisuals();
+            if (_searchInput != null)
+            {
+                string selected = _editor == null ? string.Empty : _editor.GetSelectedText();
+                if (!string.IsNullOrEmpty(selected) &&
+                    selected.IndexOf('\n') < 0 &&
+                    selected.IndexOf('\r') < 0)
+                {
+                    _searchInput.text = selected;
+                }
+                else if (string.IsNullOrEmpty(_searchInput.text) && _editor != null)
+                {
+                    string word = _editor.GetWordAtCaret();
+                    if (!string.IsNullOrEmpty(word))
+                    {
+                        _searchInput.text = word;
+                    }
+                }
+
+                _searchInput.ActivateInputField();
+            }
+
+            RefreshSearchResultsNow();
+        }
+
+        private void GoToLine()
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            string code = _editor.Text ?? string.Empty;
+            int lineCount = code.Split('\n').Length;
+            try
+            {
+                InputDialogScript dialog = Game.Instance.UserInterface.CreateInputDialog(
+                    _window != null ? (Transform)_window : transform);
+                dialog.MessageText = L.T("跳转到行（1 - ", "Go to line (1 - ") + lineCount + L.T("）", ")");
+                dialog.InputPlaceholderText = L.T("行号", "Line");
+                dialog.OkayButtonText = L.T("跳转", "Go");
+                dialog.CancelButtonText = L.T("取消", "Cancel");
+                dialog.MaxLength = 8;
+                dialog.OkayClicked += delegate(InputDialogScript d)
+                {
+                    int line;
+                    if (int.TryParse((d.InputText ?? string.Empty).Trim(), out line))
+                    {
+                        JumpToLine(Mathf.Clamp(line, 1, lineCount));
+                    }
+
+                    d.Close();
+                };
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[VZCode] Failed to show go-to-line dialog: " + ex.Message);
+            }
+        }
+
+        private void JumpToLine(int line)
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            HideSuggestions();
+            int index = _editor.GetIndexForLineColumn(Mathf.Max(1, line), 1);
+            _editor.JumpToPosition(index);
+            _focusCountdown = 1;
+        }
+
+        private void FormatDocument()
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            HideSuggestions();
+            string code = _editor.Text ?? string.Empty;
+            string formatted = CodeFormatter.Format(code);
+            if (string.Equals(code, formatted, StringComparison.Ordinal))
+            {
+                ShowTransientStatus(L.T("文档格式已经整齐。", "Already formatted."), VsCodeTheme.StatusMuted, 2f);
+                _editor.Focus();
+                return;
+            }
+
+            int caret = Mathf.Clamp(_editor.CaretPosition, 0, formatted.Length);
+            _editor.ReplaceRange(0, code.Length, formatted, true);
+            _editor.SetCaretSilently(Mathf.Clamp(caret, 0, formatted.Length));
+            _outlineDirty = true;
+            _searchDirty = true;
+            _searchAt = Time.unscaledTime + 0.12f;
+            MarkDraftsDirty();
+            ShowTransientStatus(L.T("文档已格式化。", "Document formatted."), VsCodeTheme.StatusSuccess, 2f);
+            _editor.Focus();
+            _focusCountdown = 1;
+        }
+
+        private void ScheduleLiveChecks(float syntaxDelay = 0.25f)
+        {
+            _liveCheckDirty = true;
+            _liveCheckAt = Time.unscaledTime + syntaxDelay;
+            if (_autoCompile)
+            {
+                _autoCompileDirty = true;
+                _autoCompileAt = Time.unscaledTime + _autoCompileDelay;
+            }
+        }
+
+        private void RunLiveSyntaxCheck()
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            List<CodeDiagnostics.Issue> issues = CodeDiagnostics.Check(_editor.Text ?? string.Empty);
+            if (issues == null || issues.Count == 0)
+            {
+                _liveCheckMessage = L.T("实时检查：正常", "Live check OK");
+                _liveCheckColor = VsCodeTheme.StatusMuted;
+            }
+            else
+            {
+                CodeDiagnostics.Issue first = issues[0];
+                _liveCheckMessage = L.T("实时检查：", "Live check: ") + first.Message +
+                    (first.Line > 0 ? L.T("（行 ", " (line ") + first.Line + L.T("）", ")") : string.Empty);
+                _liveCheckColor = VsCodeTheme.StatusError;
+            }
+
+            UpdateLiveCheckLabel();
+        }
+
+        private void RunAutoCompileCheck()
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            string className = NormalizeIdentifier(
+                _classInput == null ? null : _classInput.text,
+                null);
+            string rawMethod = _methodInput == null ? string.Empty : _methodInput.text.Trim();
+            bool library = string.IsNullOrEmpty(rawMethod);
+            string methodName = library ? string.Empty : NormalizeIdentifier(rawMethod, null);
+            if (className == null)
+            {
+                _liveCheckMessage = L.T("实时检查：类名无效", "Live check: invalid class name");
+                _liveCheckColor = VsCodeTheme.StatusError;
+                UpdateLiveCheckLabel();
+                return;
+            }
+
+            if (!library && methodName == null)
+            {
+                _liveCheckMessage = L.T("实时检查：方法名无效", "Live check: invalid method name");
+                _liveCheckColor = VsCodeTheme.StatusError;
+                UpdateLiveCheckLabel();
+                return;
+            }
+
+            try
+            {
+                CheckEditorCode(_editor.Text ?? string.Empty, className, methodName, true);
+            }
+            catch (Exception ex)
+            {
+                _liveCheckMessage = L.T("实时检查：编译器异常", "Live check: compiler exception");
+                _liveCheckColor = VsCodeTheme.StatusError;
+                UpdateLiveCheckLabel();
+                Debug.LogWarning("[VZCode] Auto compile check failed: " + ex.Message);
+            }
+        }
+
+        private string CheckEditorCode(string code, string className, string methodName, bool automatic = false)
+        {
+            // A manual compile also satisfies the pending check for this edit.
+            // Running it twice would allocate another Mono.CSharp assembly.
+            _autoCompileDirty = false;
+            var sources = BuildCompileSources(className, methodName, code);
+            string error;
+            var primary = new CSharpExpressionCompiler.ExpressionSource(code, className, methodName);
+            if (!CSharpExpressionCompiler.TryCheckSources(sources, primary, automatic, out error))
+            {
+                SetAutoCompile(false);
+                ShowTransientStatus(L.T("自动编译已暂停，可按 Ctrl+Enter 编译", "Auto build paused. Press Ctrl+Enter to compile."), VsCodeTheme.StatusWarning, 6f);
+                return null;
+            }
+            if (!_autoCompile) return error;
+
+            _liveCheckDirty = false;
+            if (string.IsNullOrEmpty(error))
+            {
+                _liveCheckMessage = L.T("实时检查：通过", "Live check passed");
+                _liveCheckColor = VsCodeTheme.StatusSuccess;
+            }
+            else
+            {
+                int errors = 0;
+                foreach (string line in error.Split('\n'))
+                {
+                    if (line.IndexOf("error CS", StringComparison.OrdinalIgnoreCase) >= 0) errors++;
+                }
+                _liveCheckMessage = L.T("实时检查：", "Live check: ") + (errors > 0 ? errors + L.T(" 个错误", errors == 1 ? " error" : " errors") : L.T("有错误", "Errors")) +
+                    L.T("（点编译查看详情）", " (Compile for details)");
+                _liveCheckColor = VsCodeTheme.StatusError;
+            }
+
+            UpdateLiveCheckLabel();
+            return error;
+        }
+
+        private void ToggleAutoCompile()
+        {
+            SetAutoCompile(!_autoCompile);
+            _focusCountdown = 1;
+        }
+
+        private void SetAutoCompile(bool enabled)
+        {
+            if (enabled) CSharpExpressionCompiler.ResumeAutoCompile();
+            _autoCompile = enabled;
+            StyleStatusToggle(_autoCompileButton, L.T("自动编译", "Auto build"), enabled);
+            if (_autoCompile)
+            {
+                _autoCompileDirty = true;
+                _autoCompileAt = Time.unscaledTime + 0.2f;
+            }
+            else
+            {
+                _autoCompileDirty = false;
+                RunLiveSyntaxCheck();
+            }
+        }
+
+        private void UpdateLiveCheckLabel()
+        {
+            if (_liveCheckText == null)
+            {
+                return;
+            }
+
+            _liveCheckText.text = _liveCheckMessage ?? L.T("实时检查：正常", "Live check OK");
+            _liveCheckText.color = _liveCheckColor;
+        }
+
+        private static string GetTelemetryDirectory()
+        {
+            return Path.Combine(GetDataDirectory(), "telemetry");
+        }
+
+        private void OpenFindFromButton()
+        {
+            OpenFind(false);
+        }
+
+        private void OpenFind(bool replaceMode, bool prefill = true)
+        {
+            if (_findPanel == null || _editor == null || _confirmDialog != null)
+            {
+                return;
+            }
+
+            if (_referenceOverlay.gameObject.activeSelf)
+            {
+                _referenceOverlay.gameObject.SetActive(false);
+                RestoreActivity();
+            }
+
+            HideSuggestions();
+            bool wasVisible = _findVisible && _findPanel.gameObject.activeSelf;
+            _focusCountdown = 0;
+            _findVisible = true;
+            if (!wasVisible)
+            {
+                _findReplaceVisible = replaceMode;
+            }
+            else if (replaceMode)
+            {
+                _findReplaceVisible = true;
+            }
+
+            _findPanel.gameObject.SetActive(true);
+            _findReplaceRow.gameObject.SetActive(_findReplaceVisible);
+            _findPanel.sizeDelta = new Vector2(
+                _findPanelWidth,
+                _findReplaceVisible ? _findPanelReplaceHeight : _findPanelFindHeight);
+            UpdateFindReplaceArrow();
+
+            if (!wasVisible && prefill)
+            {
+                string initial = null;
+                string selected = _editor.GetSelectedText();
+                if (!string.IsNullOrEmpty(selected) &&
+                    selected.IndexOf('\n') < 0 &&
+                    selected.IndexOf('\r') < 0)
+                {
+                    initial = selected;
+                }
+                else
+                {
+                    string word = _editor.GetWordAtCaret();
+                    if (!string.IsNullOrEmpty(word))
+                    {
+                        initial = word;
+                    }
+                }
+
+                if (initial != null)
+                {
+                    _suppressFindRefresh = true;
+                    _findInput.text = initial;
+                    _suppressFindRefresh = false;
+                }
+            }
+
+            FocusAuxInput(_findInput, true);
+            RefreshFindMatches(!wasVisible);
+        }
+
+        private void CloseFind(bool focusEditor)
+        {
+            if (_findPanel == null)
+            {
+                return;
+            }
+
+            int matchStart = -1;
+            int matchEnd = -1;
+            if (_findCurrentIndex >= 0 && _findCurrentIndex < _findMatches.Count)
+            {
+                matchStart = _findMatches[_findCurrentIndex].Start;
+                matchEnd = _findMatches[_findCurrentIndex].End;
+            }
+
+            _findPanel.gameObject.SetActive(false);
+            _findReplaceRow.gameObject.SetActive(false);
+            _findVisible = false;
+            _findReplaceVisible = false;
+            if (_editor != null)
+            {
+                _editor.SetSearchHighlights(null, -1);
+            }
+
+            if (focusEditor && _editor != null)
+            {
+                string code = _editor.Text ?? string.Empty;
+                if (matchStart >= 0 && matchEnd >= 0 && matchEnd <= code.Length)
+                {
+                    _editor.RevealRange(matchStart, matchEnd);
+                }
+                else
+                {
+                    _editor.Focus();
+                }
+
+                _focusCountdown = 1;
+            }
+        }
+
+        private void ToggleFindReplace()
+        {
+            if (_findPanel == null)
+            {
+                return;
+            }
+
+            if (!_findVisible)
+            {
+                OpenFind(true);
+                return;
+            }
+
+            SetFindReplaceExpanded(!_findReplaceVisible);
+            FocusAuxInput(_findInput, false);
+        }
+
+        private void SetFindReplaceExpanded(bool expanded)
+        {
+            if (_findPanel == null)
+            {
+                return;
+            }
+
+            _findReplaceVisible = expanded;
+            _findReplaceRow.gameObject.SetActive(expanded);
+            _findPanel.sizeDelta = new Vector2(
+                _findPanelWidth,
+                expanded ? _findPanelReplaceHeight : _findPanelFindHeight);
+            UpdateFindReplaceArrow();
+        }
+
+        private void UpdateFindReplaceArrow()
+        {
+            if (_findReplaceArrowButton == null)
+            {
+                return;
+            }
+
+            TextMeshProUGUI label =
+                _findReplaceArrowButton.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (label != null)
+            {
+                label.text = _findReplaceVisible ? "▼" : "▶";
+            }
+        }
+
+        private static void FocusAuxInput(TMP_InputField input, bool selectAll)
+        {
+            if (input == null)
+            {
+                return;
+            }
+
+            string text = input.text ?? string.Empty;
+            int end = text.Length;
+            int anchor = selectAll ? 0 : end;
+            input.caretPosition = end;
+            input.selectionAnchorPosition = anchor;
+            input.selectionFocusPosition = end;
+            input.stringPosition = end;
+            input.selectionStringAnchorPosition = anchor;
+            input.selectionStringFocusPosition = end;
+            if (EventSystem.current != null)
+            {
+                EventSystem.current.SetSelectedGameObject(input.gameObject);
+            }
+
+            input.ActivateInputField();
+            input.ForceLabelUpdate();
+        }
+
+        private void OnFindQueryChanged(string value)
+        {
+            if (!_findVisible || _suppressFindRefresh)
+            {
+                return;
+            }
+
+            RefreshFindMatches(true);
+        }
+
+        private void ToggleMatchCase()
+        {
+            _findMatchCase = !_findMatchCase;
+            SetFindToggleVisual(_matchCaseButton, _findMatchCase);
+            RefreshFindMatches(false);
+            FocusAuxInput(_findInput, false);
+        }
+
+        private void ToggleWholeWord()
+        {
+            _findWholeWord = !_findWholeWord;
+            SetFindToggleVisual(_wholeWordButton, _findWholeWord);
+            RefreshFindMatches(false);
+            FocusAuxInput(_findInput, false);
+        }
+
+        private void SetFindToggleVisual(Button button, bool active)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            Image image = button.targetGraphic as Image;
+            if (image != null)
+            {
+                image.color = active ? VsCodeTheme.Accent : Transparent;
+            }
+
+            HoverTint hover = button.GetComponent<HoverTint>();
+            if (hover != null)
+            {
+                hover.NormalColor = active ? VsCodeTheme.Accent : Transparent;
+                hover.HoverColor = active
+                    ? VsCodeTheme.AccentHover
+                    : VsCodeTheme.HoverBackground;
+            }
+
+            TextMeshProUGUI label = button.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (label != null)
+            {
+                label.color = active ? VsCodeTheme.TextBright : VsCodeTheme.TextMuted;
+            }
+        }
+
+        private void FindStep(int delta)
+        {
+            if (_editor == null || _findInput == null)
+            {
+                return;
+            }
+
+            if (_findMatches.Count == 0)
+            {
+                RefreshFindMatches(false);
+                if (_findMatches.Count == 0)
+                {
+                    return;
+                }
+            }
+
+            int count = _findMatches.Count;
+            if (_findCurrentIndex < 0)
+            {
+                _findCurrentIndex = delta >= 0 ? 0 : count - 1;
+            }
+            else
+            {
+                _findCurrentIndex = ((_findCurrentIndex + delta) % count + count) % count;
+            }
+
+            UpdateFindHighlightsAndScroll(true);
+            UpdateFindCount();
+        }
+
+        private void RefreshFindMatches(bool fromCaret, int preferStart = -1, bool scroll = true)
+        {
+            if (_editor == null || _findInput == null)
+            {
+                return;
+            }
+
+            int oldStart = -1;
+            if (_findCurrentIndex >= 0 && _findCurrentIndex < _findMatches.Count)
+            {
+                oldStart = _findMatches[_findCurrentIndex].Start;
+            }
+
+            _findMatches.Clear();
+            string code = _editor.Text ?? string.Empty;
+            string query = _findInput.text ?? string.Empty;
+            if (!string.IsNullOrEmpty(query))
+            {
+                List<TextMatch> found = CodeSearch.FindAll(
+                    code,
+                    query,
+                    _findMatchCase,
+                    _findWholeWord);
+                _findMatches.AddRange(found);
+            }
+
+            if (_findMatches.Count == 0)
+            {
+                _findCurrentIndex = -1;
+            }
+            else
+            {
+                int from = preferStart >= 0
+                    ? preferStart
+                    : (fromCaret ? _editor.CaretPosition : Mathf.Max(0, oldStart));
+                _findCurrentIndex = CodeSearch.FindNextIndex(_findMatches, from);
+                if (_findCurrentIndex < 0)
+                {
+                    _findCurrentIndex = 0;
+                }
+            }
+
+            UpdateFindHighlightsAndScroll(scroll);
+            UpdateFindCount();
+        }
+
+        private void UpdateFindHighlightsAndScroll(bool scroll)
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            _editor.SetSearchHighlights(_findMatches, _findCurrentIndex);
+            if (scroll &&
+                _findCurrentIndex >= 0 &&
+                _findCurrentIndex < _findMatches.Count)
+            {
+                _editor.ScrollToIndex(_findMatches[_findCurrentIndex].Start);
+            }
+        }
+
+        private void UpdateFindCount()
+        {
+            if (_findCountText == null)
+            {
+                return;
+            }
+
+            if (_findMatches.Count == 0)
+            {
+                _findCountText.text = "0/0";
+                return;
+            }
+
+            string total = _findMatches.Count >= CodeSearch.DefaultMaxMatches
+                ? _findMatches.Count + "+"
+                : _findMatches.Count.ToString();
+            int current = _findCurrentIndex >= 0 ? _findCurrentIndex + 1 : 0;
+            _findCountText.text = current + "/" + total;
+        }
+
+        private void ReplaceCurrentMatch()
+        {
+            if (_editor == null || _findInput == null || _confirmDialog != null)
+            {
+                return;
+            }
+
+            if (_findMatches.Count == 0)
+            {
+                RefreshFindMatches(true);
+                if (_findMatches.Count == 0)
+                {
+                    return;
+                }
+            }
+
+            if (_findCurrentIndex < 0 || _findCurrentIndex >= _findMatches.Count)
+            {
+                _findCurrentIndex = 0;
+            }
+
+            TextMatch match = _findMatches[_findCurrentIndex];
+            string code = _editor.Text ?? string.Empty;
+            if (match.Start < 0 || match.End > code.Length)
+            {
+                RefreshFindMatches(true);
+                return;
+            }
+
+            string matched = code.Substring(match.Start, match.Length);
+            string replacement = _replaceInput == null
+                ? string.Empty
+                : (_replaceInput.text ?? string.Empty);
+            bool unchanged = string.Equals(matched, replacement, StringComparison.Ordinal);
+            int preferStart = unchanged
+                ? match.End
+                : match.Start + replacement.Length;
+
+            HideSuggestions();
+            _suppressFindRefresh = true;
+            try
+            {
+                if (!unchanged)
+                {
+                    _editor.ReplaceRange(match.Start, match.End, replacement, true);
+                }
+            }
+            finally
+            {
+                _suppressFindRefresh = false;
+            }
+
+            RefreshFindMatches(false, preferStart, true);
+            FocusAuxAfterReplace();
+        }
+
+        private void ReplaceAllMatches()
+        {
+            if (_editor == null || _findInput == null || _confirmDialog != null)
+            {
+                return;
+            }
+
+            string query = _findInput.text ?? string.Empty;
+            if (string.IsNullOrEmpty(query))
+            {
+                return;
+            }
+
+            string code = _editor.Text ?? string.Empty;
+            string replacement = _replaceInput == null
+                ? string.Empty
+                : (_replaceInput.text ?? string.Empty);
+            int count;
+            string result = CodeSearch.ReplaceAll(
+                code,
+                query,
+                replacement,
+                _findMatchCase,
+                _findWholeWord,
+                out count);
+
+            if (count > 0 && !string.Equals(result, code, StringComparison.Ordinal))
+            {
+                int caret = Mathf.Clamp(_editor.CaretPosition, 0, result.Length);
+                HideSuggestions();
+                _suppressFindRefresh = true;
+                try
+                {
+                    _editor.ReplaceRange(0, code.Length, result, true);
+                    _editor.SetCaretSilently(caret);
+                }
+                finally
+                {
+                    _suppressFindRefresh = false;
+                }
+
+                _editor.ScrollToIndex(caret);
+            }
+
+            RefreshFindMatches(false, -1, true);
+            FocusAuxAfterReplace();
+        }
+
+        private void FocusAuxAfterReplace()
+        {
+            TMP_InputField target = _findReplaceVisible ? _replaceInput : _findInput;
+            if (target != null)
+            {
+                FocusAuxInput(target, false);
+            }
+        }
+
         private void OnEditorTextChanged(string code)
         {
-            MarkDirty();
-            if (!string.IsNullOrEmpty(_lastCompiledCode) && _lastCompiledCode != code)
+            _outlineDirty = true;
+            _searchDirty = true;
+            _searchAt = Time.unscaledTime + 0.12f;
+            MarkDraftsDirty();
+            ScheduleLiveChecks();
+            RefreshDirtyState();
+            if (!string.IsNullOrEmpty(_lastCompiledCode))
             {
-                UpdateCompileStatus("已修改", VsCodeTheme.StatusWarning);
+                if (string.Equals(_lastCompiledCode, code, StringComparison.Ordinal))
+                {
+                    if (string.IsNullOrEmpty(_lastCompileError))
+                    {
+                        UpdateCompileStatus(L.T("编译成功", "Compiled"), VsCodeTheme.StatusSuccess);
+                    }
+                    else
+                    {
+                        UpdateCompileStatus(L.T("编译失败", "Compile failed"), VsCodeTheme.StatusError);
+                    }
+                }
+                else
+                {
+                    UpdateCompileStatus(L.T("已修改", "Modified"), VsCodeTheme.StatusWarning);
+                }
+            }
+
+            UpdateUndoRedoButtons();
+            if (_findVisible && !_suppressFindRefresh)
+            {
+                RefreshFindMatches(false, -1, false);
+            }
+
+            if (_autoSuggestions)
+            {
+                UpdateSuggestions(false);
+            }
+            else
+            {
+                HideSuggestions();
             }
         }
 
@@ -2429,61 +5120,59 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 return;
             }
 
-            MarkDirty();
-            if (updateFileName)
+            _searchDirty = true;
+            MarkDraftsDirty();
+            ScheduleLiveChecks();
+            RefreshDirtyState();
+            if (!string.IsNullOrEmpty(_lastCompiledCode))
             {
-                UpdateFileLabels();
+                UpdateCompileStatus(L.T("已修改", "Modified"), VsCodeTheme.StatusWarning);
             }
-            else
+
+            UpdateFileLabels();
+        }
+
+        private void RefreshDirtyState()
+        {
+            bool dirty = HasChangedFromSaved();
+            if (_dirty != dirty)
             {
-                UpdateFileLabels();
+                _dirty = dirty;
+                RefreshClassRowDirtyDots();
             }
         }
 
-        private void MarkDirty()
+        private bool HasChangedFromSaved()
         {
-            _dirty = true;
-            UpdateDirtyVisual();
-        }
-
-        private void UpdateDirtyVisual()
-        {
-            if (_tabDirty != null)
-            {
-                _tabDirty.gameObject.SetActive(_dirty);
-            }
+            return !string.Equals(
+                    _editor == null ? string.Empty : _editor.Text,
+                    _loadedCode ?? string.Empty,
+                    StringComparison.Ordinal) ||
+                !string.Equals(
+                    _nameInput == null ? string.Empty : _nameInput.text,
+                    _loadedName ?? string.Empty,
+                    StringComparison.Ordinal) ||
+                !string.Equals(
+                    _classInput == null ? string.Empty : _classInput.text,
+                    _loadedClass ?? string.Empty,
+                    StringComparison.Ordinal) ||
+                !string.Equals(
+                    _methodInput == null ? string.Empty : _methodInput.text,
+                    _loadedMethod ?? string.Empty,
+                    StringComparison.Ordinal);
         }
 
         private void UpdateFileLabels()
         {
             string className = GetIdentifierText(_classInput, "MyExpression");
-            string methodName = GetIdentifierText(_methodInput, "Evaluate");
             string fileName = SanitizeFileName(className) + ".cs";
-
-            if (_tabTitle != null)
+            if (_activeRow != null)
             {
-                _tabTitle.text = fileName;
+                _activeRow.Label.text = fileName;
+                _activeRow.Tab.Label.text = fileName;
             }
 
-            if (_fileLabel != null)
-            {
-                _fileLabel.text = fileName;
-            }
-
-            if (_breadcrumbText != null)
-            {
-                _breadcrumbText.text = "C# 表达式  › " + fileName + "  › " + className + "  › " + methodName;
-            }
-
-            if (_outlineClassText != null)
-            {
-                _outlineClassText.text = className;
-            }
-
-            if (_outlineMethodText != null)
-            {
-                _outlineMethodText.text = methodName;
-            }
+            UpdateBreadcrumb();
         }
 
         private static string GetIdentifierText(TMP_InputField input, string fallback)
@@ -2517,6 +5206,14 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
 
         private void UpdateCompileStatus(string text, Color color)
         {
+            _compileStatusLabel = text ?? string.Empty;
+            _compileStatusColor = color;
+            _transientStatus = null;
+            ApplyCompileStatusDisplay(text, color);
+        }
+
+        private void ApplyCompileStatusDisplay(string text, Color color)
+        {
             if (_compileStatusText != null)
             {
                 _compileStatusText.text = text;
@@ -2525,21 +5222,136 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
 
             if (_compileStatusIcon != null)
             {
-                bool show = !string.IsNullOrEmpty(text) && text != "未编译" && text != "已修改";
+                bool show = color == VsCodeTheme.StatusSuccess || color == VsCodeTheme.StatusError;
                 _compileStatusIcon.gameObject.SetActive(show);
+                _compileStatusIcon.sprite = VsCodeIcons.Get(
+                    color == VsCodeTheme.StatusError ? VsCodeIcon.Close : VsCodeIcon.Check);
                 _compileStatusIcon.color = color;
             }
         }
 
-        private void OnSearchChanged(string value)
+        private void ShowTransientStatus(string text, Color color, float seconds = 2.5f)
         {
-            RebuildSearchResults(value);
+            _transientStatus = text ?? string.Empty;
+            _transientStatusUntil = Time.unscaledTime + Mathf.Max(0.5f, seconds);
+            ApplyCompileStatusDisplay(_transientStatus, color);
         }
 
-        private void RebuildSearchResults(string query)
+        private void OnSearchChanged(string value)
         {
-            foreach (GameObject row in _searchResultRows)
+            _searchDirty = true;
+            _searchAt = Time.unscaledTime + 0.12f;
+            _searchResultsContent.anchoredPosition = Vector2.zero;
+        }
+
+        private void RefreshSearchResultsNow()
+        {
+            _searchDirty = false;
+            if (_searchInput != null)
             {
+                RebuildSearchResults(_searchInput.text);
+            }
+        }
+
+        private void MarkSearchDirty()
+        {
+            _searchDirty = true;
+        }
+
+        private bool IsSearchViewActive()
+        {
+            GameObject view;
+            return _sidebar != null &&
+                   _sidebar.gameObject.activeInHierarchy &&
+                   _sidebarViews.TryGetValue("SEARCH", out view) &&
+                   view != null &&
+                   view.activeInHierarchy;
+        }
+
+        private void SetSearchScope(bool allClasses)
+        {
+            if (_searchAllClasses == allClasses)
+            {
+                if (_searchInput != null)
+                {
+                    _searchInput.ActivateInputField();
+                }
+
+                return;
+            }
+
+            _searchAllClasses = allClasses;
+            UpdateSearchScopeVisuals();
+            RefreshSearchResultsNow();
+            if (_searchInput != null)
+            {
+                _searchInput.ActivateInputField();
+            }
+        }
+
+        private void ToggleSearchMatchCase()
+        {
+            _searchMatchCase = !_searchMatchCase;
+            SetFindToggleVisual(_searchMatchCaseButton, _searchMatchCase);
+            RefreshSearchResultsNow();
+        }
+
+        private void ToggleSearchWholeWord()
+        {
+            _searchWholeWord = !_searchWholeWord;
+            SetFindToggleVisual(_searchWholeWordButton, _searchWholeWord);
+            RefreshSearchResultsNow();
+        }
+
+        private void UpdateSearchScopeVisuals()
+        {
+            SetSearchScopeVisual(_searchCurrentButton, !_searchAllClasses);
+            SetSearchScopeVisual(_searchAllButton, _searchAllClasses);
+            SetFindToggleVisual(_searchMatchCaseButton, _searchMatchCase);
+            SetFindToggleVisual(_searchWholeWordButton, _searchWholeWord);
+            if (_searchInput != null)
+            {
+                TextMeshProUGUI placeholder =
+                    _searchInput.placeholder as TextMeshProUGUI;
+                if (placeholder != null)
+                {
+                    placeholder.text = _searchAllClasses ? L.T("搜索所有类", "Search all classes") : L.T("搜索当前文件", "Search this file");
+                }
+            }
+        }
+
+        private void SetSearchScopeVisual(Button button, bool active)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            Image image = button.targetGraphic as Image;
+            if (image != null)
+            {
+                image.color = active ? VsCodeTheme.SelectedBackground : Transparent;
+            }
+
+            HoverTint hover = button.GetComponent<HoverTint>();
+            if (hover != null)
+            {
+                hover.NormalColor = active ? VsCodeTheme.SelectedBackground : Transparent;
+                hover.HoverColor = VsCodeTheme.HoverBackground;
+            }
+
+            TextMeshProUGUI label = button.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (label != null)
+            {
+                label.color = active ? VsCodeTheme.TextBright : VsCodeTheme.TextMuted;
+            }
+        }
+
+        private void ClearSearchResultRows()
+        {
+            for (int i = 0; i < _searchResultRows.Count; i++)
+            {
+                GameObject row = _searchResultRows[i];
                 if (row != null)
                 {
                     row.SetActive(false);
@@ -2548,61 +5360,235 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             }
 
             _searchResultRows.Clear();
+        }
 
-            RectTransform content = FindChild<RectTransform>(_sidebarViews["SEARCH"].transform, "Search Results");
+        private void RebuildSearchResults(string query)
+        {
+            ClearSearchResultRows();
+            RectTransform content = _searchResultsContent;
+            if (content == null)
+            {
+                GameObject searchView;
+                if (_sidebarViews.TryGetValue("SEARCH", out searchView) &&
+                    searchView != null)
+                {
+                    Transform viewport = searchView.transform.Find("Viewport");
+                    if (viewport != null)
+                    {
+                        content = FindChild<RectTransform>(viewport, "Content");
+                    }
+                }
+            }
+
             if (content == null)
             {
                 return;
             }
 
-            if (string.IsNullOrEmpty(query) || query.Length < 2)
+            query = query ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(query))
             {
                 if (_searchSummary != null)
                 {
-                    _searchSummary.text = "Type at least two characters";
+                    _searchSummary.text = _searchAllClasses
+                        ? L.T("输入关键词搜索所有类", "Type to search all classes")
+                        : L.T("输入关键词搜索当前文件", "Type to search this file");
                 }
 
                 return;
             }
 
-            string code = _editor == null ? string.Empty : _editor.Text;
-            string[] lines = code.Split('\n');
-            int count = 0;
-            int startIndex = 0;
-
-            for (int line = 0; line < lines.Length && count < 40; line++)
+            if (_searchAllClasses)
             {
-                int match = lines[line].IndexOf(query, StringComparison.OrdinalIgnoreCase);
-                if (match >= 0)
-                {
-                    int lineStart = startIndex;
-                    string text = lines[line].TrimStart();
-                    if (text.Length > 52)
-                    {
-                        text = text.Substring(0, 49) + "...";
-                    }
+                RebuildGlobalSearchResults(content, query);
+            }
+            else
+            {
+                RebuildCurrentFileSearchResults(content, query);
+            }
+        }
 
-                    CreateSearchResultRow(content, line + 1, text, lineStart + match);
-                    count++;
-                }
-
-                startIndex += lines[line].Length + 1;
+        private void RebuildCurrentFileSearchResults(RectTransform content, string query)
+        {
+            string code = _editor == null ? string.Empty : _editor.Text;
+            List<TextMatch> matches = CodeSearch.FindAll(
+                code,
+                query,
+                _searchMatchCase,
+                _searchWholeWord,
+                200);
+            List<int> lineStarts = BuildLineStarts(code);
+            for (int i = 0; i < matches.Count; i++)
+            {
+                int lineNumber;
+                string text;
+                GetLinePreview(code, lineStarts, matches[i].Start, out lineNumber, out text);
+                CreateSearchResultRow(
+                    content,
+                    lineNumber,
+                    text,
+                    matches[i].Start,
+                    _expression);
             }
 
             if (_searchSummary != null)
             {
-                _searchSummary.text = count == 0
-                    ? "No results"
-                    : count + (count == 1 ? " result" : " results");
+                _searchSummary.text = matches.Count == 0
+                    ? L.T("没有匹配", "No matches")
+                    : matches.Count + L.T(" 个匹配（当前文件）", matches.Count == 1 ? " match in file" : " matches in file") +
+                      (matches.Count >= 200 ? L.T("，仅显示前 200 个", ", showing first 200") : string.Empty);
             }
         }
 
-        private void CreateSearchResultRow(RectTransform content, int lineNumber, string text, int caretIndex)
+        private void RebuildGlobalSearchResults(RectTransform content, string query)
         {
-            RectTransform row = UiFactory.CreateRect("Result " + lineNumber, content);
+            List<VZCodeCSharpExpression> definitions = GetDefinitionList();
+            int totalMatches = 0;
+            int classesWithMatches = 0;
+            int shownRows = 0;
+            bool truncated = false;
+            const int maxRows = 160;
+            const int maxPerClass = 10;
+
+            for (int d = 0; d < definitions.Count && shownRows < maxRows; d++)
+            {
+                VZCodeCSharpExpression definition = definitions[d];
+                string code = GetEffectiveCode(definition);
+                if (string.IsNullOrEmpty(code))
+                {
+                    continue;
+                }
+
+                List<TextMatch> matches = CodeSearch.FindAll(
+                    code,
+                    query,
+                    _searchMatchCase,
+                    _searchWholeWord,
+                    200);
+                if (matches.Count == 0)
+                {
+                    continue;
+                }
+
+                classesWithMatches++;
+                totalMatches += matches.Count;
+                CreateSearchClassHeaderRow(
+                    content,
+                    definition,
+                    matches.Count,
+                    matches[0].Start);
+                shownRows++;
+
+                List<int> lineStarts = BuildLineStarts(code);
+                int shown = Mathf.Min(matches.Count, maxPerClass);
+                for (int i = 0; i < shown && shownRows < maxRows; i++)
+                {
+                    int lineNumber;
+                    string text;
+                    GetLinePreview(code, lineStarts, matches[i].Start, out lineNumber, out text);
+                    CreateSearchResultRow(
+                        content,
+                        lineNumber,
+                        text,
+                        matches[i].Start,
+                        definition);
+                    shownRows++;
+                }
+
+                if (matches.Count > shown)
+                {
+                    CreateSearchMoreRow(content, L.T("… 还有 ", "… ") + (matches.Count - shown) + L.T(" 处", " more"));
+                    shownRows++;
+                }
+
+                if (shownRows >= maxRows)
+                {
+                    truncated = true;
+                }
+            }
+
+            if (_searchSummary != null)
+            {
+                _searchSummary.text = classesWithMatches == 0
+                    ? L.T("没有匹配", "No matches")
+                    : classesWithMatches + L.T(" 个类，", classesWithMatches == 1 ? " class, " : " classes, ") + totalMatches + L.T(" 个匹配", totalMatches == 1 ? " match" : " matches") +
+                      (truncated ? L.T("（仅显示前 ", " (showing first ") + maxRows + L.T(" 行）", " rows)") : string.Empty);
+            }
+        }
+
+        private static List<int> BuildLineStarts(string code)
+        {
+            List<int> starts = new List<int> { 0 };
+            if (string.IsNullOrEmpty(code))
+            {
+                return starts;
+            }
+
+            for (int i = 0; i < code.Length; i++)
+            {
+                if (code[i] == '\n' && i + 1 <= code.Length)
+                {
+                    starts.Add(i + 1);
+                }
+            }
+
+            return starts;
+        }
+
+        private static void GetLinePreview(
+            string code,
+            List<int> lineStarts,
+            int index,
+            out int lineNumber,
+            out string text)
+        {
+            code = code ?? string.Empty;
+            index = Mathf.Clamp(index, 0, code.Length);
+            int low = 0;
+            int high = lineStarts.Count - 1;
+            int found = 0;
+            while (low <= high)
+            {
+                int mid = (low + high) / 2;
+                if (lineStarts[mid] <= index)
+                {
+                    found = mid;
+                    low = mid + 1;
+                }
+                else
+                {
+                    high = mid - 1;
+                }
+            }
+
+            lineNumber = found + 1;
+            int lineStart = lineStarts[found];
+            int lineEnd = found + 1 < lineStarts.Count
+                ? lineStarts[found + 1] - 1
+                : code.Length;
+            if (lineEnd < lineStart)
+            {
+                lineEnd = lineStart;
+            }
+
+            // Include the match in the sidebar even when it is far along a long line.
+            int start = Math.Max(lineStart, index - 8);
+            int end = Math.Min(lineEnd, start + 58);
+            text = (start > lineStart ? "…" : string.Empty) +
+                code.Substring(start, Math.Max(0, end - start)).Trim() +
+                (end < lineEnd ? "…" : string.Empty);
+        }
+
+        private void CreateSearchClassHeaderRow(
+            RectTransform content,
+            VZCodeCSharpExpression definition,
+            int count,
+            int firstMatchIndex)
+        {
+            RectTransform row = UiFactory.CreateRect("Class Header", content);
             LayoutElement layout = row.gameObject.AddComponent<LayoutElement>();
-            layout.preferredHeight = 22f;
-            layout.minHeight = 22f;
+            layout.preferredHeight = 30f;
+            layout.minHeight = 30f;
 
             Image background = row.gameObject.AddComponent<Image>();
             background.color = Transparent;
@@ -2613,12 +5599,109 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             button.targetGraphic = background;
             button.transition = Selectable.Transition.None;
             button.navigation = new Navigation { mode = Navigation.Mode.None };
+            VZCodeCSharpExpression capturedDefinition = definition;
             button.onClick.AddListener(() =>
             {
-                if (_editor != null)
+                OpenSearchResult(capturedDefinition, firstMatchIndex);
+            });
+
+            HoverTint hover = row.gameObject.AddComponent<HoverTint>();
+            hover.Target = background;
+            hover.NormalColor = Transparent;
+            hover.HoverColor = VsCodeTheme.HoverBackground;
+
+            TextMeshProUGUI label = UiFactory.CreateText(
+                row,
+                "Class Header Label",
+                GetEffectiveClassName(definition) + ".cs  ·  " + count + L.T(" 处", count == 1 ? " match" : " matches"),
+                VsCodeTheme.UiFont,
+                PanelSecondaryFont(),
+                VsCodeTheme.TextBright,
+                TextAlignmentOptions.Left,
+                false);
+            label.rectTransform.anchorMin = Vector2.zero;
+            label.rectTransform.anchorMax = Vector2.one;
+            label.rectTransform.offsetMin = new Vector2(8f, 0f);
+            label.rectTransform.offsetMax = new Vector2(-4f, 0f);
+            label.overflowMode = TextOverflowModes.Ellipsis;
+            label.fontStyle = FontStyles.Bold;
+
+            _searchResultRows.Add(row.gameObject);
+        }
+
+        private void CreateSearchMoreRow(RectTransform content, string text)
+        {
+            RectTransform row = UiFactory.CreateRect("Search More", content);
+            LayoutElement layout = row.gameObject.AddComponent<LayoutElement>();
+            layout.preferredHeight = 24f;
+            layout.minHeight = 24f;
+
+            TextMeshProUGUI label = UiFactory.CreateText(
+                row,
+                "Search More Label",
+                text,
+                VsCodeTheme.UiFont,
+                PanelSmallFont(),
+                VsCodeTheme.TextMuted,
+                TextAlignmentOptions.Left,
+                false);
+            label.rectTransform.anchorMin = Vector2.zero;
+            label.rectTransform.anchorMax = Vector2.one;
+            label.rectTransform.offsetMin = new Vector2(24f, 0f);
+            label.rectTransform.offsetMax = new Vector2(-4f, 0f);
+            _searchResultRows.Add(row.gameObject);
+        }
+
+        private void OpenSearchResult(VZCodeCSharpExpression definition, int caretIndex)
+        {
+            if (_searchDirty)
+            {
+                RefreshSearchResultsNow();
+                return;
+            }
+
+            if (definition != null && !ReferenceEquals(definition, _expression))
+            {
+                if (!SwitchToDefinition(definition))
                 {
-                    _editor.MoveCaretTo(caretIndex);
+                    return;
                 }
+            }
+
+            if (_editor != null)
+            {
+                int length = _searchInput.text.Length;
+                _editor.RevealRange(caretIndex, caretIndex + length);
+                _focusCountdown = 1;
+            }
+        }
+
+        private void CreateSearchResultRow(
+            RectTransform content,
+            int lineNumber,
+            string text,
+            int caretIndex,
+            VZCodeCSharpExpression definition)
+        {
+            RectTransform row = UiFactory.CreateRect("Result " + lineNumber, content);
+            LayoutElement layout = row.gameObject.AddComponent<LayoutElement>();
+            layout.preferredHeight = 28f;
+            layout.minHeight = 28f;
+
+            Image background = row.gameObject.AddComponent<Image>();
+            background.color = Transparent;
+            background.sprite = null;
+            background.raycastTarget = true;
+
+            Button button = row.gameObject.AddComponent<Button>();
+            button.targetGraphic = background;
+            button.transition = Selectable.Transition.None;
+            button.navigation = new Navigation { mode = Navigation.Mode.None };
+            VZCodeCSharpExpression capturedDefinition = definition;
+            int capturedCaret = caretIndex;
+            button.onClick.AddListener(() =>
+            {
+                OpenSearchResult(capturedDefinition, capturedCaret);
             });
 
             HoverTint hover = row.gameObject.AddComponent<HoverTint>();
@@ -2631,30 +5714,171 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 "Line",
                 lineNumber.ToString(),
                 VsCodeTheme.CodeFont,
-                9.5f,
+                Mathf.Clamp(PanelSmallFont() * 0.95f, 11f, 16f),
                 VsCodeTheme.TextMuted,
-                TextAlignmentOptions.Right);
+                TextAlignmentOptions.Right,
+                false);
             lineText.rectTransform.anchorMin = new Vector2(0f, 0f);
             lineText.rectTransform.anchorMax = new Vector2(0f, 1f);
             lineText.rectTransform.pivot = new Vector2(0f, 0.5f);
             lineText.rectTransform.anchoredPosition = Vector2.zero;
-            lineText.rectTransform.sizeDelta = new Vector2(30f, 0f);
+            lineText.rectTransform.sizeDelta = new Vector2(34f, 0f);
 
             TextMeshProUGUI label = UiFactory.CreateText(
                 row,
                 "Result Text",
                 text,
                 VsCodeTheme.CodeFont,
-                9.5f,
+                PanelSecondaryFont(),
                 VsCodeTheme.TextPrimary,
-                TextAlignmentOptions.Left);
+                TextAlignmentOptions.Left,
+                false);
             label.rectTransform.anchorMin = Vector2.zero;
             label.rectTransform.anchorMax = Vector2.one;
-            label.rectTransform.offsetMin = new Vector2(36f, 0f);
+            label.richText = false;
+            label.rectTransform.offsetMin = new Vector2(38f, 0f);
             label.rectTransform.offsetMax = new Vector2(-4f, 0f);
             label.overflowMode = TextOverflowModes.Ellipsis;
 
             _searchResultRows.Add(row.gameObject);
+        }
+
+        private void ReplaceAllInSearchScope()
+        {
+            string query = _searchInput == null ? string.Empty : (_searchInput.text ?? string.Empty);
+            if (query.Trim().Length == 0)
+            {
+                if (_searchSummary != null)
+                {
+                    _searchSummary.text = L.T("请先输入要查找的内容", "Enter text to find");
+                }
+
+                return;
+            }
+
+            string replacement = _searchReplaceInput == null
+                ? string.Empty
+                : (_searchReplaceInput.text ?? string.Empty);
+            int total = 0;
+            int changedClasses = 0;
+            int currentCaret = _editor == null ? 0 : _editor.CaretPosition;
+            bool currentChanged = false;
+
+            if (!_searchAllClasses)
+            {
+                if (_editor == null)
+                {
+                    return;
+                }
+
+                string code = _editor.Text ?? string.Empty;
+                string result = CodeSearch.ReplaceAll(
+                    code,
+                    query,
+                    replacement,
+                    _searchMatchCase,
+                    _searchWholeWord,
+                    out total);
+                if (total > 0)
+                {
+                    HideSuggestions();
+                    _editor.ReplaceRange(0, code.Length, result, true);
+                    _editor.SetCaretSilently(Mathf.Clamp(currentCaret, 0, result.Length));
+                    currentChanged = true;
+                    changedClasses = 1;
+                }
+            }
+            else
+            {
+                List<VZCodeCSharpExpression> definitions = GetDefinitionList();
+                for (int i = 0; i < definitions.Count; i++)
+                {
+                    VZCodeCSharpExpression definition = definitions[i];
+                    string code = GetEffectiveCode(definition);
+                    int count;
+                    string result = CodeSearch.ReplaceAll(
+                        code,
+                        query,
+                        replacement,
+                        _searchMatchCase,
+                        _searchWholeWord,
+                        out count);
+                    if (count == 0)
+                    {
+                        continue;
+                    }
+
+                    total += count;
+                    changedClasses++;
+                    if (ReferenceEquals(definition, _expression))
+                    {
+                        if (_editor != null)
+                        {
+                            _editor.ReplaceRange(0, code.Length, result, true);
+                            _editor.SetCaretSilently(
+                                Mathf.Clamp(currentCaret, 0, result.Length));
+                            currentChanged = true;
+                        }
+                    }
+                    else
+                    {
+                        ExpressionDraft draft;
+                        if (!_drafts.TryGetValue(definition, out draft))
+                        {
+                            draft = new ExpressionDraft
+                            {
+                                Definition = definition,
+                                Name = GetEffectiveName(definition),
+                                ClassName = GetEffectiveClassName(definition),
+                                MethodName = GetEffectiveMethod(definition)
+                            };
+                            _drafts[definition] = draft;
+                        }
+
+                        draft.Code = result;
+                        if (DraftMatchesDefinition(draft, definition))
+                        {
+                            _drafts.Remove(definition);
+                        }
+                    }
+                }
+            }
+
+            if (total == 0)
+            {
+                if (_searchSummary != null)
+                {
+                    _searchSummary.text = L.T("没有可替换的匹配", "No matches to replace");
+                }
+
+                if (_searchInput != null)
+                {
+                    FocusAuxInput(_searchInput, false);
+                }
+
+                return;
+            }
+
+            if (currentChanged && _editor != null)
+            {
+                _outlineDirty = true;
+            }
+
+            _otherCSharpSourceBuilt = false;
+            RebuildClassRows();
+            UpdateFileLabels();
+            MarkDraftsDirty();
+            MarkSearchDirty();
+            RefreshSearchResultsNow();
+            ShowTransientStatus(
+                L.T("已替换 ", "Replaced ") + total + L.T(" 处", total == 1 ? " match" : " matches") +
+                (changedClasses > 1 ? L.T("（", " (") + changedClasses + L.T(" 个类）", " classes)") : string.Empty),
+                VsCodeTheme.StatusSuccess,
+                3f);
+            if (_searchInput != null)
+            {
+                FocusAuxInput(_searchInput, false);
+            }
         }
 
         private void NavigateToSymbol(string symbol)
@@ -2713,14 +5937,27 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 entry.Value.SetActive(entry.Key == view);
             }
 
-            if (view != "SEARCH" && _searchResultRows.Count > 0)
-            {
-                // keep results cached; nothing to do
-            }
-
             if (view == "SEARCH" && _searchInput != null)
             {
                 _searchInput.ActivateInputField();
+            }
+        }
+
+        // The legacy Input.GetKeyDown API throws in projects using only the new input system.
+        // Receive Escape here even when neither the editor nor the filter has focus.
+        private void OnGUI()
+        {
+            Event evt = Event.current;
+            if (!_initialized || evt.type != EventType.KeyDown || evt.keyCode != KeyCode.Escape ||
+                _confirmDialog != null || _quickOpenVisible || !string.IsNullOrEmpty(Input.compositionString))
+            {
+                return;
+            }
+
+            if (_referenceOverlay.gameObject.activeSelf)
+            {
+                CloseReference();
+                evt.Use();
             }
         }
 
@@ -2740,7 +5977,11 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 EventSystem.current.sendNavigationEvents = false;
             }
 
-            if (_focusCountdown > 0)
+            if (_focusCountdown > 0 &&
+                _confirmDialog == null &&
+                !_findVisible &&
+                !_quickOpenVisible &&
+                !_referenceOverlay.gameObject.activeSelf)
             {
                 _focusCountdown--;
                 if (_focusCountdown == 0 && _editor != null)
@@ -2748,6 +5989,7 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                     _editor.Focus();
                 }
             }
+
         }
 
         private void LateUpdate()
@@ -2757,19 +5999,69 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 return;
             }
 
-            int line;
-            int column;
-            if (_editor != null)
+            if (_runtimeBadge != null && _runtimeVersion != RuntimeErrors.Version &&
+                Time.unscaledTime >= _nextRuntimeRefresh) RefreshRuntimeBadge();
+            if (_saveSettingsAt >= 0f && (Time.unscaledTime >= _saveSettingsAt || !_settingsPage.gameObject.activeInHierarchy))
             {
+                SaveEditorSettings();
+            }
+
+            if (_frameSize != _windowFrame.rect.size)
+            {
+                SizeWorkbench();
+                RefreshWorkbenchLayout();
+            }
+
+            // Only format the status and inspect the outline after edits or caret moves.
+            if (_editor != null && (_outlineDirty || _editor.CaretPosition != _statusCaret))
+            {
+                int line, column;
                 _editor.GetLineColumn(out line, out column);
-                if (_lineColumnText != null)
+                _statusCaret = _editor.CaretPosition;
+                _lineColumnText.text = L.T("行 ", "Ln ") + line + L.T(", 列 ", ", Col ") + column;
+                if (_outlineDirty)
                 {
-                    string status = "行 " + line + ", 列 " + column;
-                    if (_lineColumnText.text != status)
-                    {
-                        _lineColumnText.text = status;
-                    }
+                    RefreshOutlineFromCode();
                 }
+                else
+                {
+                    UpdateOutlineCurrent();
+                }
+
+                UpdateBreadcrumb();
+            }
+
+            if (_liveCheckDirty && Time.unscaledTime >= _liveCheckAt)
+            {
+                _liveCheckDirty = false;
+                RunLiveSyntaxCheck();
+            }
+
+            if (_autoCompile &&
+                _autoCompileDirty &&
+                Time.unscaledTime >= _autoCompileAt)
+            {
+                _autoCompileDirty = false;
+                RunAutoCompileCheck();
+            }
+
+            if (_searchDirty && Time.unscaledTime >= _searchAt && IsSearchViewActive())
+            {
+                _searchDirty = false;
+                RefreshSearchResultsNow();
+            }
+
+            if (_draftsFileDirty &&
+                Time.unscaledTime - _lastDraftAutosaveTime >= _draftBackupInterval)
+            {
+                SaveDraftsToDisk();
+            }
+
+            if (!string.IsNullOrEmpty(_transientStatus) &&
+                Time.unscaledTime >= _transientStatusUntil)
+            {
+                _transientStatus = null;
+                ApplyCompileStatusDisplay(_compileStatusLabel, _compileStatusColor);
             }
         }
 
@@ -2793,11 +6085,136 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 return false;
             }
 
+            // A confirmation dialog is modal; consume keys that still reach the code
+            // editor so nothing is edited or undone underneath it.
+            if (_confirmDialog != null)
+            {
+                return true;
+            }
+
+            // While an IME composition is active, let TMP/IME process the keys (Enter
+            // commits the candidate, etc.) instead of our completion/indent shortcuts.
+            if (!string.IsNullOrEmpty(Input.compositionString))
+            {
+                return false;
+            }
+
+            if (_quickOpenVisible || _referenceOverlay.gameObject.activeSelf ||
+                HandleWorkbenchShortcut(current) || HandleNavigationKey(current))
+            {
+                return true;
+            }
+
+            if (current.alt && current.shift && current.keyCode == KeyCode.F)
+            {
+                FormatDocument();
+                return true;
+            }
+
+            bool ctrl = current.control || current.command;
+            if (ctrl && !current.alt)
+            {
+                if (current.keyCode == KeyCode.V)
+                {
+                    // Insert the clipboard with a single edit. TMP would otherwise fall back
+                    // to its character-by-character paste, which freezes on large snippets.
+                    string clipboard = null;
+                    try
+                    {
+                        clipboard = GUIUtility.systemCopyBuffer;
+                    }
+                    catch (Exception)
+                    {
+                    }
+
+                    if (_editor.PasteText(clipboard))
+                    {
+                        return true;
+                    }
+                }
+                else if (current.keyCode == KeyCode.Z)
+                {
+                    if (current.shift)
+                    {
+                        RedoCode();
+                    }
+                    else
+                    {
+                        UndoCode();
+                    }
+
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.F)
+                {
+                    if (current.shift)
+                    {
+                        OpenGlobalSearch();
+                    }
+                    else
+                    {
+                        OpenFind(false);
+                    }
+
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.P)
+                {
+                    OpenQuickOpen(current.shift
+                        ? QuickOpenMode.Commands
+                        : QuickOpenMode.QuickOpen);
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.G)
+                {
+                    GoToLine();
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.Y)
+                {
+                    RedoCode();
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.Space)
+                {
+                    UpdateSuggestions(true);
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.S)
+                {
+                    HideSuggestions();
+                    Save();
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.Slash ||
+                         current.keyCode == KeyCode.KeypadDivide)
+                {
+                    ToggleCommentShortcut();
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.D)
+                {
+                    DuplicateLineShortcut();
+                    return true;
+                }
+                else if (current.keyCode == KeyCode.Return ||
+                         current.keyCode == KeyCode.KeypadEnter)
+                {
+                    Compile();
+                    return true;
+                }
+            }
+
+            if (_autoPair && current.keyCode == KeyCode.Backspace &&
+                !ctrl &&
+                !current.alt &&
+                HandleEmptyPairBackspace())
+            {
+                return true;
+            }
+
             if (current.keyCode == KeyCode.Tab)
             {
-                // Let TMP_InputField insert its tab character; HandleInputChanged expands
-                // every tab to four spaces and moves the caret with it. Inserting the four
-                // spaces here as well produced eight spaces per press.
                 if (EventSystem.current != null)
                 {
                     // Tab is also the UI navigation key; keep it from moving the selection
@@ -2806,39 +6223,509 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 }
 
                 _focusCountdown = 1;
-                return false;
-            }
 
-            if ((current.control || current.command) && !current.alt &&
-                current.keyCode == KeyCode.V)
-            {
-                // Insert the clipboard with a single edit. TMP would otherwise fall back to
-                // its character-by-character paste, which freezes on large snippets.
-                string clipboard = null;
-                try
-                {
-                    clipboard = GUIUtility.systemCopyBuffer;
-                }
-                catch (Exception)
-                {
-                }
-
-                if (_editor.PasteText(clipboard))
+                // Tab first tries to complete the current keyword / identifier / API
+                // prefix. A single character is enough for an explicit Tab press
+                // (auto-popup still waits for two characters). When the selected entry is
+                // already complete, Tab consumes the press and closes the popup without
+                // adding trailing spaces.
+                if (!current.shift &&
+                    EnsureSuggestionsForCurrentToken(true) &&
+                    TryAcceptSuggestion(true))
                 {
                     return true;
                 }
+
+                // A single physical Tab press can occasionally deliver more than one
+                // key-down event in the same frame. Swallow those duplicates instead of
+                // letting TMP insert a tab; the next frame's Tab still indents.
+                if (_lastCompletionFrame >= 0 &&
+                    Time.frameCount - _lastCompletionFrame <= 1)
+                {
+                    return true;
+                }
+
+                int tabAnchor = _editor.Input == null
+                    ? _editor.CaretPosition
+                    : _editor.SelectionAnchor;
+                int tabFocus = _editor.Input == null
+                    ? _editor.CaretPosition
+                    : _editor.SelectionFocus;
+                bool hasSelection = tabAnchor != tabFocus;
+
+                // Tab on a selection indents every selected line; Shift+Tab outdents the
+                // selection (or the current line when the caret is collapsed).
+                if (hasSelection || current.shift)
+                {
+                    ApplyBlockIndent(current.shift, tabAnchor, tabFocus);
+                    return true;
+                }
+
+                // No completion. Only indent while the caret is still in the leading
+                // whitespace of a line; pressing Tab at the end of a token must not leave
+                // four trailing spaces (for example "int    "). New lines are indented
+                // automatically on Enter. TMP's literal tab insertion is blocked for the
+                // code editor as well, so a leaked Tab key event cannot add spaces.
+                if (CanIndentAtCaret())
+                {
+                    _editor.InsertAtCaret("    ");
+                    HideSuggestions();
+                }
+
+                return true;
+            }
+
+            if (current.keyCode == KeyCode.DownArrow || current.keyCode == KeyCode.UpArrow)
+            {
+                if (HasSuggestions && _suggestions.Count > 0)
+                {
+                    MoveSuggestionSelection(
+                        current.keyCode == KeyCode.DownArrow ? 1 : -1);
+                    return true;
+                }
+            }
+
+            if (current.keyCode == KeyCode.Escape && HasSuggestions)
+            {
+                _suppressedSuggestionToken = _editor.GetCurrentToken(out _);
+                _suppressedSuggestionCaret = _editor.CaretPosition;
+                HideSuggestions();
+                return true;
+            }
+
+            if (current.keyCode == KeyCode.Escape)
+            {
+                if (_findVisible)
+                {
+                    CloseFind(true);
+                }
+
+                // TMP normally restores the text from the last focus event. That snapshot
+                // can belong to a different class after keyboard tab switching.
+                return true;
+            }
+
+            if (current.keyCode == KeyCode.F3)
+            {
+                if (!_findVisible)
+                {
+                    if (_findInput != null && !string.IsNullOrEmpty(_findInput.text))
+                    {
+                        OpenFind(false, false);
+                    }
+
+                    return true;
+                }
+
+                FindStep(current.shift ? -1 : 1);
+                return true;
+            }
+
+            if (current.keyCode == KeyCode.Return || current.keyCode == KeyCode.KeypadEnter)
+            {
+                // Duplicate key-down events for one physical press must not insert a second
+                // newline (the same issue that used to append a tab after a completion).
+                if (_lastEnterFrame >= 0 &&
+                    Time.frameCount - _lastEnterFrame <= 1)
+                {
+                    return true;
+                }
+
+                _lastEnterFrame = Time.frameCount;
+                if (HasSuggestions &&
+                    EnsureSuggestionsForCurrentToken(false) &&
+                    TryAcceptSuggestion(false))
+                {
+                    return true;
+                }
+
+                if (_autoIndent)
+                {
+                    HandleEnterWithAutoIndent();
+                }
+                else
+                {
+                    _editor.InsertAtCaret("\n");
+                    HideSuggestions();
+                }
+                return true;
+            }
+
+            if (HasSuggestions &&
+                (current.keyCode == KeyCode.LeftArrow ||
+                 current.keyCode == KeyCode.RightArrow ||
+                 current.keyCode == KeyCode.Home ||
+                 current.keyCode == KeyCode.End))
+            {
+                // Moving the caret makes the popup stale; let TMP move the caret.
+                HideSuggestions();
+            }
+
+            if ((current.character == '}' ||
+                 current.character == ')' ||
+                 current.character == ']') &&
+                !current.control &&
+                !current.command &&
+                !current.alt &&
+                _autoIndent && HandleClosingDedent(current.character))
+            {
+                return true;
             }
 
             if (current.character != '\0' &&
                 !current.control &&
                 !current.command &&
                 !current.alt &&
-                HandleAutoPair(current.character))
+                _autoPair && HandleAutoPair(current.character))
             {
                 return true;
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Inserts a newline and copies the current line's indentation. A line ending with
+        /// "{" adds one level; an auto-paired closing "}" on the same line is expanded to
+        /// its own dedented line, so Enter between "{}" produces a normal C# block.
+        /// </summary>
+        private void HandleEnterWithAutoIndent()
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            string text = _editor.Text ?? string.Empty;
+            int anchor = _editor.Input == null
+                ? _editor.CaretPosition
+                : _editor.SelectionAnchor;
+            int focus = _editor.Input == null
+                ? _editor.CaretPosition
+                : _editor.SelectionFocus;
+            int start = Mathf.Min(anchor, focus);
+            int end = Mathf.Max(anchor, focus);
+            if (start == end)
+            {
+                start = end = Mathf.Clamp(_editor.CaretPosition, 0, text.Length);
+            }
+
+            CodeAutoIndent.EnterResult result = CodeAutoIndent.ComputeEnter(text, start, end);
+            _editor.ReplaceRange(
+                result.ReplaceStart,
+                result.ReplaceEnd,
+                result.Insertion,
+                true);
+            _editor.MoveCaretTo(result.Caret);
+            HideSuggestions();
+        }
+
+        private bool HandleEmptyPairBackspace()
+        {
+            if (_editor == null || _editor.Input == null)
+            {
+                return false;
+            }
+
+            if (_editor.SelectionAnchor != _editor.SelectionFocus)
+            {
+                return false;
+            }
+
+            string text = _editor.Text ?? string.Empty;
+            int caret = Mathf.Clamp(_editor.CaretPosition, 0, text.Length);
+            int start;
+            int end;
+            if (!CodeAutoIndent.TryGetEmptyPairDelete(text, caret, out start, out end))
+            {
+                return false;
+            }
+
+            _editor.ReplaceRange(start, end, string.Empty, true);
+            _editor.MoveCaretTo(start);
+            HideSuggestions();
+
+            return true;
+        }
+
+        private void ApplyBlockIndent(bool outdent, int anchor, int focus)
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            CodeAutoIndent.BlockIndentResult result = CodeAutoIndent.IndentLines(
+                _editor.Text ?? string.Empty,
+                anchor,
+                focus,
+                outdent);
+            HideSuggestions();
+            _editor.ReplaceRange(
+                result.ReplaceStart,
+                result.ReplaceEnd,
+                result.Replacement,
+                true);
+            _editor.SelectRange(result.SelectionAnchor, result.SelectionFocus);
+            HideSuggestions();
+        }
+
+        private void ToggleCommentShortcut()
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            int anchor = _editor.Input == null
+                ? _editor.CaretPosition
+                : _editor.SelectionAnchor;
+            int focus = _editor.Input == null
+                ? _editor.CaretPosition
+                : _editor.SelectionFocus;
+            CodeAutoIndent.CommentToggleResult result = CodeAutoIndent.ToggleLineComment(
+                _editor.Text ?? string.Empty,
+                anchor,
+                focus);
+            HideSuggestions();
+            _editor.ReplaceRange(
+                result.ReplaceStart,
+                result.ReplaceEnd,
+                result.Replacement,
+                true);
+            _editor.SelectRange(result.SelectionAnchor, result.SelectionFocus);
+            HideSuggestions();
+        }
+
+        private void DuplicateLineShortcut()
+        {
+            if (_editor == null)
+            {
+                return;
+            }
+
+            int anchor = _editor.Input == null
+                ? _editor.CaretPosition
+                : _editor.SelectionAnchor;
+            int focus = _editor.Input == null
+                ? _editor.CaretPosition
+                : _editor.SelectionFocus;
+            HideSuggestions();
+
+            if (anchor != focus)
+            {
+                string text = _editor.Text ?? string.Empty;
+                int start = Mathf.Clamp(Mathf.Min(anchor, focus), 0, text.Length);
+                int end = Mathf.Clamp(Mathf.Max(anchor, focus), start, text.Length);
+                string selected = text.Substring(start, end - start);
+                if (selected.Length == 0)
+                {
+                    return;
+                }
+
+                _editor.ReplaceRange(end, end, selected, true);
+                _editor.SelectRange(end, end + selected.Length);
+                HideSuggestions();
+                return;
+            }
+
+            CodeAutoIndent.DuplicateLineResult result = CodeAutoIndent.DuplicateLine(
+                _editor.Text ?? string.Empty,
+                _editor.CaretPosition);
+            if (string.IsNullOrEmpty(result.Insertion))
+            {
+                return;
+            }
+
+            _editor.ReplaceRange(
+                result.ReplaceStart,
+                result.ReplaceEnd,
+                result.Insertion,
+                true);
+            _editor.MoveCaretTo(result.Caret);
+            HideSuggestions();
+        }
+
+        private void UndoCode()
+        {
+            if (_confirmDialog != null || _editor == null)
+            {
+                return;
+            }
+
+            HideSuggestions();
+            _editor.Undo();
+            HideSuggestions();
+            if (_findVisible)
+            {
+                _editor.Focus();
+            }
+            else
+            {
+                _focusCountdown = 1;
+            }
+
+            UpdateUndoRedoButtons();
+        }
+
+        private void RedoCode()
+        {
+            if (_confirmDialog != null || _editor == null)
+            {
+                return;
+            }
+
+            HideSuggestions();
+            _editor.Redo();
+            HideSuggestions();
+            if (_findVisible)
+            {
+                _editor.Focus();
+            }
+            else
+            {
+                _focusCountdown = 1;
+            }
+
+            UpdateUndoRedoButtons();
+        }
+
+        private void UpdateUndoRedoButtons()
+        {
+            SetTitleButtonEnabled(_undoButton, _editor != null && _editor.CanUndo);
+            SetTitleButtonEnabled(_redoButton, _editor != null && _editor.CanRedo);
+        }
+
+        private static void SetTitleButtonEnabled(Button button, bool enabled)
+        {
+            if (button == null)
+            {
+                return;
+            }
+
+            button.interactable = enabled;
+            TextMeshProUGUI label = button.GetComponentInChildren<TextMeshProUGUI>(true);
+            if (label != null)
+            {
+                label.color = enabled ? VsCodeTheme.TextBright : VsCodeTheme.TextMuted;
+            }
+        }
+
+        /// <summary>
+        /// Typing "}", ")" or "]" on a whitespace-only line removes one indentation level
+        /// and reuses an existing matching closer (the auto-paired one or the one left on
+        /// a following line by Enter) instead of producing a duplicate.
+        /// </summary>
+        private bool HandleClosingDedent(char closeChar)
+        {
+            if (_editor == null)
+            {
+                return false;
+            }
+
+            if (_editor.Input != null &&
+                _editor.SelectionAnchor != _editor.SelectionFocus)
+            {
+                return false;
+            }
+
+            string text = _editor.Text ?? string.Empty;
+            int caret = Mathf.Clamp(_editor.CaretPosition, 0, text.Length);
+            CodeAutoIndent.ClosingResult result;
+            if (!CodeAutoIndent.TryComputeClosingChar(text, caret, closeChar, out result))
+            {
+                return false;
+            }
+
+            _editor.ReplaceRange(
+                result.ReplaceStart,
+                result.ReplaceEnd,
+                result.Replacement,
+                true);
+            _editor.MoveCaretTo(result.Caret);
+            HideSuggestions();
+
+            return true;
+        }
+
+        private bool CanIndentAtCaret()
+        {
+            if (_editor == null)
+            {
+                return false;
+            }
+
+            if (_editor.Input != null &&
+                _editor.SelectionAnchor != _editor.SelectionFocus)
+            {
+                return false;
+            }
+
+            return CodeAutoIndent.CanIndentAt(
+                _editor.Text ?? string.Empty,
+                _editor.CaretPosition);
+        }
+
+        private bool EnsureSuggestionsForCurrentToken(bool allowSingleCharacter)
+        {
+            if (_editor == null)
+            {
+                return false;
+            }
+
+            if (HasSuggestions)
+            {
+                int start;
+                string token = _editor.GetCurrentToken(out start);
+                if (string.Equals(token, _lastSuggestionToken, StringComparison.Ordinal) &&
+                    start == _suggestionStart &&
+                    _editor.CaretPosition == _suggestionEnd)
+                {
+                    return true;
+                }
+            }
+
+            UpdateSuggestions(false, allowSingleCharacter);
+            return HasSuggestions;
+        }
+
+        private bool TryAcceptSuggestion(bool consumeNoOp)
+        {
+            if (!HasSuggestions || _editor == null)
+            {
+                return false;
+            }
+
+            int index = Mathf.Clamp(_suggestionIndex, 0, _suggestions.Count - 1);
+            VzSnippet suggestion = _suggestions[index];
+            string token = _lastSuggestionToken ?? string.Empty;
+            if (string.Equals(suggestion.Insert, token, StringComparison.Ordinal))
+            {
+                // The token is already complete (for example "return" or "ctx.Craft").
+                // Keep the popup dismissed for this exact caret position so the next Tab
+                // indents instead of reopening it, and never insert four spaces in the
+                // middle of a completed token.
+                _suppressedSuggestionToken = token;
+                _suppressedSuggestionCaret = _editor.CaretPosition;
+                _lastCompletionFrame = Time.frameCount;
+                HideSuggestions();
+                return consumeNoOp;
+            }
+
+            AcceptSuggestion(suggestion);
+            return true;
+        }
+
+        private void MoveSuggestionSelection(int delta)
+        {
+            int count = _suggestions.Count;
+            if (count <= 0)
+            {
+                return;
+            }
+
+            _suggestionIndex = ((_suggestionIndex + delta) % count + count) % count;
+            RebuildSuggestionRows();
         }
 
         private bool HandleAutoPair(char typed)
@@ -2853,8 +6740,8 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             {
                 string text = _editor.Text;
                 int caret = _editor.CaretPosition;
-                int anchor = _editor.Input.selectionAnchorPosition;
-                int focus = _editor.Input.selectionFocusPosition;
+                int anchor = _editor.SelectionAnchor;
+                int focus = _editor.SelectionFocus;
                 int start = Mathf.Min(anchor, focus);
                 int end = Mathf.Max(anchor, focus);
 
@@ -2929,7 +6816,7 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             }
         }
 
-        private void UpdateSuggestions(bool force)
+        private void UpdateSuggestions(bool force, bool allowSingleCharacter = false)
         {
             if (_editor == null || _editor.Input == null || _suggestionPanel == null)
             {
@@ -2947,31 +6834,49 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
 
             int start;
             string token = _editor.GetCurrentToken(out start);
-            if (!force && token.Length < 2)
-            {
-                HideSuggestions();
-                return;
-            }
 
-            if (!force && (_editor.Input.selectionAnchorPosition != _editor.Input.selectionFocusPosition))
+            if (force)
             {
-                HideSuggestions();
-                return;
-            }
-
-            List<VzSnippet> found;
-            if (force && token.Length < 2)
-            {
-                found = new List<VzSnippet>();
-                for (int i = 0; i < VzApiSnippets.All.Length && found.Count < 6; i++)
-                {
-                    found.Add(VzApiSnippets.All[i]);
-                }
+                _suppressedSuggestionToken = null;
+                _suppressedSuggestionCaret = -1;
             }
             else
             {
-                found = VzApiSnippets.Find(token, 6);
+                if (_suppressedSuggestionToken != null &&
+                    (!string.Equals(token, _suppressedSuggestionToken, StringComparison.Ordinal) ||
+                     _editor.CaretPosition != _suppressedSuggestionCaret))
+                {
+                    _suppressedSuggestionToken = null;
+                    _suppressedSuggestionCaret = -1;
+                }
+
+                if (_suppressedSuggestionToken != null)
+                {
+                    HideSuggestions();
+                    return;
+                }
             }
+
+            int minimumLength = allowSingleCharacter ? 1 : 2;
+            if (!force && token.Length < minimumLength)
+            {
+                HideSuggestions();
+                return;
+            }
+
+            if (!force && (_editor.SelectionAnchor != _editor.SelectionFocus))
+            {
+                HideSuggestions();
+                return;
+            }
+
+            List<VzSnippet> found = force && token.Length == 0
+                ? VzApiSnippets.GetDefaults(MaxSuggestions)
+                : VzApiSnippets.Find(
+                    token,
+                    MaxSuggestions,
+                    _editor.Text,
+                    GetOtherCSharpSource());
 
             if (found.Count == 0)
             {
@@ -2979,7 +6884,10 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 return;
             }
 
-            bool same = found.Count == _suggestions.Count && token == _lastSuggestionToken;
+            // Reuse the row GameObjects when the candidate list is unchanged (for
+            // example typing "pu" -> "pub" -> ... -> "public" where the only suggestion
+            // stays "public"). Rebuilding TMP rows on every keystroke is wasteful.
+            bool same = found.Count == _suggestions.Count;
             if (same)
             {
                 for (int i = 0; i < found.Count && same; i++)
@@ -2992,6 +6900,11 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             _suggestionEnd = _editor.CaretPosition;
             _lastSuggestionToken = token;
 
+            float panelWidth = ComputeSuggestionPanelWidth();
+            _suggestionPanel.sizeDelta = new Vector2(
+                panelWidth,
+                28f + found.Count * 23f + 4f);
+
             if (!same)
             {
                 _suggestions.Clear();
@@ -3001,65 +6914,246 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             }
 
             _suggestionPanel.gameObject.SetActive(true);
-            RectTransform rect = _suggestionPanel;
-            rect.sizeDelta = new Vector2(380f, 28f + _suggestions.Count * 20f + 4f);
+            PositionSuggestionPanel();
 
             if (_suggestionsTitle != null)
             {
-                _suggestionsTitle.text = force && token.Length < 2
-                    ? "SUGGESTIONS"
-                    : "SUGGESTIONS - " + token;
+                _suggestionsTitle.text = force && token.Length == 0
+                    ? L.T("代码补全", "Suggestions")
+                    : L.T("代码补全 · ", "Suggestions · ") + token;
             }
+        }
+
+        /// <summary>
+        /// The other C# definitions of the program, used to offer variable, field and
+        /// member completions in addition to the edited file. The result is cached while
+        /// the dialog is open; the current editor text is passed separately so it is not
+        /// concatenated on every keystroke.
+        /// </summary>
+        private string GetOtherCSharpSource()
+        {
+            if (_otherCSharpSourceBuilt)
+            {
+                return _cachedOtherCSharpSource;
+            }
+
+            StringBuilder builder = new StringBuilder();
+            string current = _editor == null ? string.Empty : _editor.Text;
+            if (_program != null && _program.CustomExpressions != null)
+            {
+                foreach (CustomExpression definition in _program.CustomExpressions)
+                {
+                    VZCodeCSharpExpression csharp = definition as VZCodeCSharpExpression;
+                    if (csharp == null || ReferenceEquals(csharp, _expression))
+                    {
+                        continue;
+                    }
+
+                    ExpressionDraft draft;
+                    string otherCode = _drafts.TryGetValue(csharp, out draft)
+                        ? draft.Code
+                        : csharp.Code;
+                    if (!string.IsNullOrEmpty(otherCode) &&
+                        !string.Equals(otherCode, current, StringComparison.Ordinal))
+                    {
+                        builder.Append('\n').Append(otherCode);
+                    }
+                }
+            }
+
+            _cachedOtherCSharpSource = builder.ToString();
+            _otherCSharpSourceBuilt = true;
+            return _cachedOtherCSharpSource;
+        }
+
+        private float ComputeSuggestionPanelWidth()
+        {
+            float width = 380f;
+            if (_codeHost != null)
+            {
+                float available = _codeHost.rect.width - 16f;
+                if (available < width)
+                {
+                    width = Mathf.Max(300f, available);
+                }
+            }
+
+            return width;
+        }
+
+        private void PositionSuggestionPanel()
+        {
+            if (_suggestionPanel == null || _codeHost == null)
+            {
+                return;
+            }
+
+            Rect host = _codeHost.rect;
+            float margin = 8f;
+            float gap = 6f;
+            FitOverlay(_suggestionPanel, host.width - 2f * margin, host.height - 2f * margin);
+            float width = _suggestionPanel.sizeDelta.x * _suggestionPanel.localScale.x;
+            float height = _suggestionPanel.sizeDelta.y * _suggestionPanel.localScale.y;
+
+            float x;
+            float top;
+            float lineTop;
+            float lineBottom;
+            if (!TryGetCaretPositionInCodeHost(out x, out lineTop, out lineBottom))
+            {
+                // Fallback: bottom-left of the code area, above the status bar.
+                x = host.xMin + CodeEditorControl.GutterWidth + 8f;
+                top = host.yMin + height + margin;
+            }
+            else
+            {
+                x = Mathf.Clamp(
+                    x,
+                    host.xMin + margin,
+                    Mathf.Max(host.xMin + margin, host.xMax - width - margin));
+                lineTop = Mathf.Min(lineTop, host.yMax - margin);
+                lineBottom = Mathf.Max(lineBottom, host.yMin + margin);
+
+                if (lineBottom - gap - height >= host.yMin + margin)
+                {
+                    top = lineBottom - gap;
+                }
+                else
+                {
+                    // Not enough room below the current line: place the popup above it.
+                    top = lineTop + gap + height;
+                }
+
+                float minimumTop = host.yMin + margin + height;
+                float maximumTop = host.yMax - margin;
+                top = minimumTop > maximumTop
+                    ? maximumTop
+                    : Mathf.Clamp(top, minimumTop, maximumTop);
+            }
+
+            // The panel uses a top-left anchor/pivot, so y is negative downwards.
+            _suggestionPanel.anchoredPosition = new Vector2(x - host.xMin, top - host.yMax);
+        }
+
+        /// <summary>
+        /// Computes the caret anchor in the code host's local space directly from TMP's
+        /// character layout, including the current scroll offset.
+        /// </summary>
+        private bool TryGetCaretPositionInCodeHost(
+            out float x,
+            out float lineTop,
+            out float lineBottom)
+        {
+            x = 0f;
+            lineTop = 0f;
+            lineBottom = 0f;
+            if (_editor == null || _codeHost == null)
+            {
+                return false;
+            }
+
+            TMP_InputField input = _editor.Input;
+            if (input == null)
+            {
+                return false;
+            }
+
+            TMP_Text text = input.textComponent;
+            if (text == null || text.rectTransform == null)
+            {
+                return false;
+            }
+
+            TMP_TextInfo info = text.textInfo;
+            if (info == null || info.characterInfo == null || info.characterCount == 0)
+            {
+                return false;
+            }
+
+            int count = info.characterCount;
+            int caret = Mathf.Clamp(input.caretPosition, 0, count);
+            float localX;
+            float localTop;
+            float localBottom;
+
+            if (caret >= count)
+            {
+                TMP_CharacterInfo last = info.characterInfo[count - 1];
+                localX = last.xAdvance;
+                localTop = last.ascender;
+                localBottom = last.descender;
+            }
+            else
+            {
+                TMP_CharacterInfo current = info.characterInfo[caret];
+                int line = current.lineNumber;
+                bool atLineStart = line >= 0 && line < info.lineCount &&
+                                   caret == info.lineInfo[line].firstCharacterIndex;
+                TMP_CharacterInfo glyph = current;
+                if (atLineStart || caret == 0)
+                {
+                    localX = current.origin;
+                }
+                else
+                {
+                    glyph = info.characterInfo[caret - 1];
+                    localX = glyph.xAdvance;
+                }
+
+                localTop = glyph.ascender;
+                localBottom = glyph.descender;
+            }
+
+            RectTransform textRect = text.rectTransform;
+            Vector3 worldTop = textRect.TransformPoint(new Vector3(localX, localTop, 0f));
+            Vector3 worldBottom = textRect.TransformPoint(new Vector3(localX, localBottom, 0f));
+            Vector3 localTopPoint = _codeHost.InverseTransformPoint(worldTop);
+            Vector3 localBottomPoint = _codeHost.InverseTransformPoint(worldBottom);
+            x = localTopPoint.x;
+            lineTop = Mathf.Max(localTopPoint.y, localBottomPoint.y);
+            lineBottom = Mathf.Min(localTopPoint.y, localBottomPoint.y);
+            return true;
         }
 
         private void RebuildSuggestionRows()
         {
-            foreach (GameObject row in _suggestionRows)
+            // Resolve the current candidate on click so pooled buttons never insert stale results.
+            while (_suggestionRows.Count < _suggestions.Count)
             {
-                if (row != null)
-                {
-                    row.SetActive(false);
-                    Destroy(row);
-                }
+                int index = _suggestionRows.Count;
+                Button row = UiFactory.CreateButton(_suggestionPanel, "Suggestion " + index, string.Empty,
+                    VsCodeTheme.CodeFont, 11f, Transparent, VsCodeTheme.HoverBackground,
+                    VsCodeTheme.TextPrimary, () =>
+                    {
+                        if (index < _suggestions.Count)
+                        {
+                            AcceptSuggestion(_suggestions[index]);
+                        }
+                    });
+                TextMeshProUGUI label = row.GetComponentInChildren<TextMeshProUGUI>(true);
+                label.alignment = TextAlignmentOptions.Left;
+                label.overflowMode = TextOverflowModes.Ellipsis;
+                label.richText = false;
+                _suggestionRows.Add(row);
             }
 
-            _suggestionRows.Clear();
-
-            for (int i = 0; i < _suggestions.Count; i++)
+            for (int i = 0; i < _suggestionRows.Count; i++)
             {
-                int index = i;
-                VzSnippet snippet = _suggestions[i];
-                RectTransform row = TopLeft(_suggestionPanel, "Suggestion " + i, 0f, 26f + i * 20f, 380f, 20f);
-
-                Image background = row.gameObject.AddComponent<Image>();
-                background.color = i == _suggestionIndex ? VsCodeTheme.SuggestionSelected : Transparent;
-                background.sprite = null;
-                background.raycastTarget = true;
-
-                Button button = row.gameObject.AddComponent<Button>();
-                button.targetGraphic = background;
-                button.transition = Selectable.Transition.None;
-                button.navigation = new Navigation { mode = Navigation.Mode.None };
-                VzSnippet captured = snippet;
-                button.onClick.AddListener(() =>
+                Button row = _suggestionRows[i];
+                row.gameObject.SetActive(i < _suggestions.Count);
+                if (i >= _suggestions.Count)
                 {
-                    AcceptSuggestion(captured);
-                });
+                    continue;
+                }
 
-                TextMeshProUGUI label = UiFactory.CreateText(
-                    row,
-                    "Suggestion Label",
-                    snippet.Trigger,
-                    VsCodeTheme.CodeFont,
-                    10f,
-                    i == _suggestionIndex ? VsCodeTheme.TextBright : VsCodeTheme.TextPrimary,
-                    TextAlignmentOptions.Left);
-                label.rectTransform.anchorMin = Vector2.zero;
-                label.rectTransform.anchorMax = Vector2.one;
-                label.rectTransform.offsetMin = new Vector2(10f, 0f);
-                label.rectTransform.offsetMax = new Vector2(-4f, 0f);
-
-                _suggestionRows.Add(row.gameObject);
+                SetTopLeft((RectTransform)row.transform, 0f, 26f + i * 23f, _suggestionPanel.sizeDelta.x, 23f);
+                bool selected = i == _suggestionIndex;
+                HoverTint hover = row.GetComponent<HoverTint>();
+                hover.Target.color = hover.NormalColor = selected ? VsCodeTheme.SuggestionSelected : Transparent;
+                TextMeshProUGUI label = row.GetComponentInChildren<TextMeshProUGUI>(true);
+                label.text = _suggestions[i].Trigger;
+                label.color = selected ? VsCodeTheme.TextBright :
+                    (_suggestions[i].IsKeyword ? VsCodeTheme.CodeKeyword : VsCodeTheme.CodeVariable);
             }
         }
 
@@ -3075,6 +7169,11 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             HideSuggestions();
             _editor.ReplaceRange(start, end, snippet.Insert, true);
             HideSuggestions();
+            // Keep the popup closed for the inserted text. The next Tab should indent
+            // (or the next typed character reopens suggestions for the new token).
+            _suppressedSuggestionToken = _editor.GetCurrentToken(out _);
+            _suppressedSuggestionCaret = _editor.CaretPosition;
+            _lastCompletionFrame = Time.frameCount;
             _editor.Focus();
         }
 
@@ -3091,7 +7190,13 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
 
         private void Compile()
         {
+            if (_confirmDialog != null)
+            {
+                return;
+            }
+
             HideSuggestions();
+            _focusCountdown = 1;
 
             string className = NormalizeIdentifier(_classInput == null ? null : _classInput.text, null);
             string rawMethod = _methodInput == null ? string.Empty : _methodInput.text.Trim();
@@ -3099,63 +7204,127 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             string methodName = library ? string.Empty : NormalizeIdentifier(rawMethod, null);
             if (className == null)
             {
-                ShowCompileFailure("类名必须是合法的 C# 标识符。");
+                ShowCompileFailure(L.T("类名必须是合法的 C# 标识符。", "Enter a valid C# class name."));
                 return;
             }
 
             if (!library && methodName == null)
             {
-                ShowCompileFailure("方法名必须是合法的 C# 标识符。");
+                ShowCompileFailure(L.T("方法名必须是合法的 C# 标识符。", "Enter a valid C# method name."));
                 return;
             }
 
             string code = _editor == null ? string.Empty : _editor.Text;
             if (string.IsNullOrEmpty(code))
             {
-                ShowCompileFailure("代码为空。");
+                ShowCompileFailure(L.T("代码为空。", "Source is empty."));
                 return;
             }
 
+            _lastCompiledClass = className;
             string error;
             try
             {
-                error = _program != null
-                    ? CSharpExpressionCompiler.CheckProgram(_program, code, className, methodName)
-                    : CSharpExpressionCompiler.Check(code, className, methodName);
+                error = CheckEditorCode(code, className, methodName);
             }
             catch (Exception ex)
             {
-                error = "编译器异常：" + ex.Message;
+                error = L.T("编译器异常：", "Compiler exception: ") + ex.Message;
             }
 
             if (string.IsNullOrEmpty(error))
             {
                 _lastCompiledCode = code;
                 _lastCompileError = null;
-                UpdateCompileStatus("编译成功", VsCodeTheme.StatusSuccess);
+                UpdateCompileStatus(L.T("编译成功", "Compiled"), VsCodeTheme.StatusSuccess);
                 HideProblems();
                 return;
             }
 
             ShowCompileFailure(error);
+            Debug.LogError("[VZCode] Compile failed (" + className + "):\n" + error);
             _lastCompiledCode = code;
+        }
+
+        private List<CSharpExpressionCompiler.ExpressionSource> BuildCompileSources(
+            string currentClassName,
+            string currentMethodName,
+            string currentCode)
+        {
+            if (_program == null)
+            {
+                return null;
+            }
+
+            List<CSharpExpressionCompiler.ExpressionSource> sources =
+                new List<CSharpExpressionCompiler.ExpressionSource>();
+            bool addedCurrent = false;
+            foreach (CustomExpression expression in _program.CustomExpressions)
+            {
+                VZCodeCSharpExpression csharp = expression as VZCodeCSharpExpression;
+                if (csharp == null)
+                {
+                    continue;
+                }
+
+                if (ReferenceEquals(csharp, _expression))
+                {
+                    sources.Add(new CSharpExpressionCompiler.ExpressionSource(
+                        currentCode,
+                        currentClassName,
+                        currentMethodName));
+                    addedCurrent = true;
+                    continue;
+                }
+
+                ExpressionDraft draft;
+                if (_drafts.TryGetValue(csharp, out draft))
+                {
+                    string className = NormalizeIdentifier(draft.ClassName, "MyExpression");
+                    string rawMethod = (draft.MethodName ?? string.Empty).Trim();
+                    string methodName = string.IsNullOrEmpty(rawMethod)
+                        ? string.Empty
+                        : (NormalizeIdentifier(rawMethod, "Evaluate") ?? "Evaluate");
+                    sources.Add(new CSharpExpressionCompiler.ExpressionSource(
+                        draft.Code,
+                        className,
+                        methodName));
+                }
+                else if (!string.IsNullOrEmpty(csharp.ClassName))
+                {
+                    sources.Add(new CSharpExpressionCompiler.ExpressionSource(
+                        csharp.Code,
+                        csharp.ClassName,
+                        csharp.MethodName));
+                }
+            }
+
+            if (!addedCurrent)
+            {
+                sources.Add(new CSharpExpressionCompiler.ExpressionSource(
+                    currentCode,
+                    currentClassName,
+                    currentMethodName));
+            }
+
+            return sources;
         }
 
         private void ShowCompileFailure(string error)
         {
             _lastCompileError = error;
-            UpdateCompileStatus("编译失败", VsCodeTheme.StatusError);
+            UpdateCompileStatus(L.T("编译失败", "Compile failed"), VsCodeTheme.StatusError);
             ShowProblems(error);
         }
 
         private void ShowProblems(string error)
         {
-            if (_problemsPanel == null || _problemsBody == null)
+            if (_problemsPanel == null || _problemsList == null)
             {
                 return;
             }
 
-            string[] lines = (error ?? "未知编译错误。").Split('\n');
+            string[] lines = (error ?? L.T("未知编译错误。", "Unknown compiler error.")).Split('\n');
             List<string> errors = new List<string>();
             int count = 0;
             foreach (string line in lines)
@@ -3174,7 +7343,7 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
 
             if (errors.Count == 0)
             {
-                errors.Add("未知编译错误。");
+                errors.Add(L.T("未知编译错误。", "Unknown compiler error."));
             }
 
             if (count == 0)
@@ -3184,53 +7353,322 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
 
             if (_problemsTitle != null)
             {
-                _problemsTitle.text = "问题  " + count;
+                _problemsTitle.text = L.T("问题  ", "Problems  ") + count;
             }
 
-            _problemsBody.text = string.Join("\n", errors.ToArray(), 0, Mathf.Min(errors.Count, 6));
+            ClearProblemRows();
+            for (int i = 0; i < errors.Count; i++)
+            {
+                CreateProblemRow(errors[i], i);
+            }
+
+            _problemsList.sizeDelta = new Vector2(0f, errors.Count * ProblemRowHeight);
+            _problemsScroll.StopMovement();
+            _problemsList.anchoredPosition = Vector2.zero;
             _problemsPanel.gameObject.SetActive(true);
 
             if (_problemBadge != null)
             {
                 _problemBadge.gameObject.SetActive(true);
-                _problemBadgeText.text = count + " 个错误";
+                _problemBadgeText.text = count + L.T(" 个错误", count == 1 ? " error" : " errors");
             }
 
             if (_codeHost != null)
             {
-                _codeHost.offsetMin = new Vector2(0f, StatusBarHeight + ProblemsHeight);
+                _codeHost.offsetMin = new Vector2(0f, ProblemsHeight);
             }
+        }
+
+        private void ClearProblemRows()
+        {
+            for (int i = 0; i < _problemRows.Count; i++)
+            {
+                GameObject row = _problemRows[i];
+                if (row != null)
+                {
+                    row.SetActive(false);
+                    Destroy(row);
+                }
+            }
+
+            _problemRows.Clear();
+        }
+
+        private RectTransform CreateProblemRowRoot(string name, int index)
+        {
+            RectTransform row = UiFactory.CreateRect(name, _problemsList);
+            row.anchorMin = new Vector2(0f, 1f);
+            row.anchorMax = new Vector2(1f, 1f);
+            row.pivot = new Vector2(0.5f, 1f);
+            row.anchoredPosition = new Vector2(0f, -index * ProblemRowHeight);
+            row.sizeDelta = new Vector2(0f, ProblemRowHeight - 1f);
+            _problemRows.Add(row.gameObject);
+            return row;
+        }
+
+        private void CreateProblemRow(string error, int index)
+        {
+            RectTransform row = CreateProblemRowRoot("Problem " + index, index);
+
+            Image background = row.gameObject.AddComponent<Image>();
+            background.color = Transparent;
+            background.sprite = null;
+            background.raycastTarget = true;
+
+            Button button = row.gameObject.AddComponent<Button>();
+            button.targetGraphic = background;
+            button.transition = Selectable.Transition.None;
+            button.navigation = new Navigation { mode = Navigation.Mode.None };
+            button.onClick.AddListener(() => OnProblemClicked(error));
+
+            HoverTint hover = row.gameObject.AddComponent<HoverTint>();
+            hover.Target = background;
+            hover.NormalColor = Transparent;
+            hover.HoverColor = VsCodeTheme.HoverBackground;
+
+            string errorClass;
+            int line;
+            int column;
+            bool parsed = TryParseDiagnosticLocation(error, out errorClass, out line, out column);
+            bool isCurrent = parsed &&
+                string.Equals(errorClass, GetCurrentCompiledClass(), StringComparison.Ordinal);
+            Color color = parsed && !isCurrent
+                ? VsCodeTheme.Warning
+                : VsCodeTheme.Error;
+
+            TextMeshProUGUI label = UiFactory.CreateText(
+                row,
+                "Problem Text",
+                error,
+                VsCodeTheme.CodeFont,
+                11.5f,
+                color,
+                TextAlignmentOptions.Left);
+            label.rectTransform.anchorMin = Vector2.zero;
+            label.rectTransform.anchorMax = Vector2.one;
+            label.rectTransform.offsetMin = new Vector2(2f, 0f);
+            label.rectTransform.offsetMax = new Vector2(-2f, 0f);
+            label.richText = false;
+            label.enableWordWrapping = false;
+            label.overflowMode = TextOverflowModes.Ellipsis;
+            label.raycastTarget = false;
+        }
+
+        private void RefreshProblemColors()
+        {
+            string current = GetCurrentCompiledClass();
+            foreach (GameObject row in _problemRows)
+            {
+                TextMeshProUGUI label = row.GetComponentInChildren<TextMeshProUGUI>(true);
+                string file;
+                int line, column;
+                bool located = TryParseDiagnosticLocation(label.text, out file, out line, out column);
+                label.color = located && file != current ? VsCodeTheme.Warning : VsCodeTheme.Error;
+            }
+        }
+
+        private void OnProblemClicked(string error)
+        {
+            string errorClass;
+            int line;
+            int column;
+            if (!TryParseDiagnosticLocation(error, out errorClass, out line, out column))
+            {
+                if (_problemsTitle != null)
+                {
+                    _problemsTitle.text = L.T("问题（该错误没有行号信息）", "Problems (line unavailable)");
+                }
+
+                return;
+            }
+
+            VZCodeCSharpExpression target = FindDefinitionByErrorClass(errorClass);
+            if (target == null)
+            {
+                if (_problemsTitle != null)
+                {
+                    _problemsTitle.text = L.T("无法定位 ", "Cannot locate ") + errorClass + L.T(".cs（该类可能已被修改）", ".cs (class may have changed)");
+                }
+
+                return;
+            }
+
+            JumpToProblem(target, line, column);
+        }
+
+        private void JumpToProblem(VZCodeCSharpExpression target, int line, int column)
+        {
+            if (!ReferenceEquals(target, _expression))
+            {
+                if (!SwitchToDefinition(target))
+                {
+                    return;
+                }
+            }
+
+            if (_editor == null)
+            {
+                return;
+            }
+
+            if (_findVisible)
+            {
+                CloseFind(false);
+            }
+
+            int position = _editor.GetIndexForLineColumn(line, column);
+            HideSuggestions();
+            _editor.JumpToPosition(position);
+            _focusCountdown = 1;
+        }
+
+        private VZCodeCSharpExpression FindDefinitionByErrorClass(string errorClass)
+        {
+            if (string.IsNullOrEmpty(errorClass))
+            {
+                return null;
+            }
+
+            if (string.Equals(errorClass, GetCurrentCompiledClass(), StringComparison.Ordinal))
+            {
+                return _expression;
+            }
+
+            List<VZCodeCSharpExpression> definitions = GetDefinitionList();
+            for (int i = 0; i < definitions.Count; i++)
+            {
+                VZCodeCSharpExpression definition = definitions[i];
+                if (ReferenceEquals(definition, _expression))
+                {
+                    continue;
+                }
+
+                if (string.Equals(
+                    GetEffectiveClassName(definition),
+                    errorClass,
+                    StringComparison.Ordinal))
+                {
+                    return definition;
+                }
+            }
+
+            return null;
+        }
+
+        private string GetCurrentCompiledClass()
+        {
+            string current = NormalizeIdentifier(_classInput == null ? null : _classInput.text, null);
+            if (current != null)
+            {
+                return current;
+            }
+
+            if (!string.IsNullOrEmpty(_lastCompiledClass))
+            {
+                return _lastCompiledClass;
+            }
+
+            return GetIdentifierText(_classInput, "MyExpression");
+        }
+
+        private static bool TryParseDiagnosticLocation(
+            string error,
+            out string className,
+            out int line,
+            out int column)
+        {
+            className = null;
+            line = 0;
+            column = 0;
+            if (string.IsNullOrEmpty(error))
+            {
+                return false;
+            }
+
+            int open = error.IndexOf('(');
+            if (open <= 0)
+            {
+                return false;
+            }
+
+            string file = error.Substring(0, open);
+            if (!file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            int comma = error.IndexOf(',', open + 1);
+            if (comma < 0)
+            {
+                return false;
+            }
+
+            int close = error.IndexOf(')', comma + 1);
+            if (close < 0)
+            {
+                return false;
+            }
+
+            string lineText = error.Substring(open + 1, comma - open - 1).Trim();
+            string columnText = error.Substring(comma + 1, close - comma - 1).Trim();
+            if (columnText.EndsWith("+", StringComparison.Ordinal))
+            {
+                columnText = columnText.Substring(0, columnText.Length - 1);
+            }
+
+            if (!int.TryParse(lineText, out line) ||
+                !int.TryParse(columnText, out column) ||
+                line < 1 ||
+                column < 1)
+            {
+                return false;
+            }
+
+            className = file.Substring(0, file.Length - 3);
+            return className.Length > 0;
         }
 
         private void HideProblems()
         {
-            if (_problemsPanel != null)
-            {
-                _problemsPanel.gameObject.SetActive(false);
-            }
+            CollapseProblems();
+            _problemBadge.gameObject.SetActive(false);
+            ClearProblemRows();
+        }
 
-            if (_problemBadge != null)
-            {
-                _problemBadge.gameObject.SetActive(false);
-            }
-
-            if (_codeHost != null)
-            {
-                _codeHost.offsetMin = new Vector2(0f, StatusBarHeight);
-            }
+        private void CollapseProblems()
+        {
+            _problemsPanel.gameObject.SetActive(false);
+            _codeHost.offsetMin = Vector2.zero;
         }
 
         private void ShowProblemsFromBadge()
         {
-            if (!string.IsNullOrEmpty(_lastCompileError))
+            if (_problemsPanel.gameObject.activeSelf)
             {
-                ShowProblems(_lastCompileError);
+                CollapseProblems();
             }
+            else if (_problemRows.Count > 0)
+            {
+                _problemsPanel.gameObject.SetActive(true);
+                _codeHost.offsetMin = new Vector2(0f, ProblemsHeight);
+            }
+            else
+            {
+                ShowTransientStatus(L.T("暂无编译问题", "No compiler problems"), VsCodeTheme.StatusMuted);
+            }
+
+            _focusCountdown = 1;
         }
 
         private void Save()
         {
+            if (_confirmDialog != null)
+            {
+                return;
+            }
+
             HideSuggestions();
+            _focusCountdown = 1;
 
             string className = NormalizeIdentifier(_classInput == null ? null : _classInput.text, null);
             string rawMethod = _methodInput == null ? string.Empty : _methodInput.text.Trim();
@@ -3238,32 +7676,32 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             string methodName = library ? string.Empty : NormalizeIdentifier(rawMethod, null);
             if (className == null)
             {
-                ShowProblems("类名必须是合法的 C# 标识符。");
+                ShowProblems(L.T("类名必须是合法的 C# 标识符。", "Enter a valid C# class name."));
                 return;
             }
 
             if (!library && methodName == null)
             {
-                ShowProblems("方法名必须是合法的 C# 标识符。");
+                ShowProblems(L.T("方法名必须是合法的 C# 标识符。", "Enter a valid C# method name."));
                 return;
             }
 
             string code = _editor == null ? string.Empty : _editor.Text;
             if (string.IsNullOrEmpty(code))
             {
-                ShowProblems("代码为空。");
+                ShowProblems(L.T("代码为空。", "Source is empty."));
                 return;
             }
 
             if (!Regex.IsMatch(code, @"\bclass\s+" + Regex.Escape(className) + @"\b"))
             {
-                ShowProblems("代码必须定义类 " + className + "。");
+                ShowProblems(L.T("代码必须定义类 ", "Define class ") + className + L.T("。", "."));
                 return;
             }
 
             if (!library && !Regex.IsMatch(code, @"\b" + Regex.Escape(methodName) + @"\s*\("))
             {
-                ShowProblems("代码必须定义方法 " + methodName + "。");
+                ShowProblems(L.T("代码必须定义方法 ", "Define method ") + methodName + L.T("。", "."));
                 return;
             }
 
@@ -3273,17 +7711,139 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
                 name = VizzyBlockRegistration.CSharpExpressionDefaultName;
             }
 
-            Action<string, string, string, string> callback = _onApply;
-            _onApply = null;
-            _dirty = false;
-            UpdateDirtyVisual();
-
-            if (callback != null)
+            if (_expression == null)
             {
-                callback(name, className, methodName, code);
+                Action<string, string, string, string> legacyCallback = _onApply;
+                _onApply = null;
+                _dirty = false;
+                RefreshClassRowDirtyDots();
+                if (legacyCallback != null)
+                {
+                    legacyCallback(name, className, methodName, code);
+                }
+
+                Close();
+                return;
+            }
+
+            _drafts[_expression] = new ExpressionDraft
+            {
+                Definition = _expression,
+                Name = name,
+                ClassName = className,
+                MethodName = methodName,
+                Code = code
+            };
+
+            List<ExpressionDraft> pending = CollectPendingDrafts();
+            Action<string, string, string, string> fallbackCallback = _onApply;
+            Action<VZCodeCSharpExpression, string, string, string, string> applyDefinition =
+                _onApplyDefinition;
+            _onApply = null;
+            _onApplyDefinition = null;
+            _drafts.Clear();
+            _dirty = false;
+            RefreshClassRowDirtyDots();
+
+            for (int i = 0; i < pending.Count; i++)
+            {
+                ExpressionDraft draft = pending[i];
+                try
+                {
+                    if (applyDefinition != null)
+                    {
+                        applyDefinition(
+                            draft.Definition,
+                            draft.Name,
+                            draft.ClassName,
+                            draft.MethodName,
+                            draft.Code);
+                    }
+                    else if (ReferenceEquals(draft.Definition, _expression) &&
+                             fallbackCallback != null)
+                    {
+                        fallbackCallback(
+                            draft.Name,
+                            draft.ClassName,
+                            draft.MethodName,
+                            draft.Code);
+                    }
+                    else
+                    {
+                        ApplyDraftWithoutBlock(draft);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError(
+                        "[VZCode] Failed to apply expression " +
+                        (draft.Definition == null ? "?" : draft.Definition.ClassName) +
+                        ": " + ex);
+                }
             }
 
             Close();
+        }
+
+        private List<ExpressionDraft> CollectPendingDrafts()
+        {
+            List<ExpressionDraft> pending = new List<ExpressionDraft>();
+            if (_program != null)
+            {
+                foreach (CustomExpression expression in _program.CustomExpressions)
+                {
+                    VZCodeCSharpExpression csharp = expression as VZCodeCSharpExpression;
+                    ExpressionDraft draft;
+                    if (csharp != null &&
+                        _drafts.TryGetValue(csharp, out draft) &&
+                        !pending.Contains(draft))
+                    {
+                        pending.Add(draft);
+                    }
+                }
+            }
+
+            if (_expression != null)
+            {
+                ExpressionDraft current;
+                if (_drafts.TryGetValue(_expression, out current) && !pending.Contains(current))
+                {
+                    pending.Add(current);
+                }
+            }
+
+            foreach (KeyValuePair<VZCodeCSharpExpression, ExpressionDraft> pair in _drafts)
+            {
+                if (!pending.Contains(pair.Value))
+                {
+                    pending.Add(pair.Value);
+                }
+            }
+
+            return pending;
+        }
+
+        private void ApplyDraftWithoutBlock(ExpressionDraft draft)
+        {
+            if (draft == null || draft.Definition == null)
+            {
+                return;
+            }
+
+            VZCodeCSharpExpression definition = draft.Definition;
+            string name = string.IsNullOrEmpty(draft.Name)
+                ? VizzyBlockRegistration.CSharpExpressionDefaultName
+                : draft.Name;
+            string rawMethod = (draft.MethodName ?? string.Empty).Trim();
+            definition.Name = name;
+            definition.Format = name;
+            definition.CallFormat = name;
+            definition.ClassName = NormalizeIdentifier(draft.ClassName, "MyExpression");
+            definition.MethodName = string.IsNullOrEmpty(rawMethod)
+                ? string.Empty
+                : (NormalizeIdentifier(rawMethod, null) ?? string.Empty);
+            definition.Code = draft.Code ?? string.Empty;
+            CSharpExpressionCompiler.SetProgram(_program);
         }
 
         private static string NormalizeIdentifier(string value, string fallback)
@@ -3298,20 +7858,27 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
 
         private static float GetEditorFontSize()
         {
-            try
-            {
-                ModSettings settings = ModSettings.Instance;
-                if (settings != null && settings.EditorFontSize != null)
-                {
-                    return Mathf.Clamp(settings.EditorFontSize.Value, 12f, 32f);
-                }
-            }
-            catch (Exception)
-            {
-                // The settings category may not be initialized yet while the mod loads.
-            }
+            return Mathf.Clamp(ModSettings.Instance?.EditorFontSize?.Value ?? DefaultCodeFontSize, 12f, 32f);
+        }
 
-            return DefaultCodeFontSize;
+        private static float PanelPrimaryFont()
+        {
+            return Mathf.Clamp(GetEditorFontSize() - 2f, 13f, 30f);
+        }
+
+        private static float PanelSecondaryFont()
+        {
+            return Mathf.Clamp(PanelPrimaryFont() * 0.74f, 12f, 22f);
+        }
+
+        private static float PanelSmallFont()
+        {
+            return Mathf.Clamp(PanelPrimaryFont() * 0.64f, 11f, 18f);
+        }
+
+        private static float PanelButtonFont(float actualSize)
+        {
+            return actualSize / Mathf.Max(0.01f, UiFactory.FontScale);
         }
 
         internal static string BuildDefaultCode(string className, string methodName)
@@ -3319,25 +7886,138 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             return
                 "using System;\n" +
                 "using System.Collections.Generic;\n" +
+                "using System.Threading.Tasks;\n" +
                 "using Assets.Scripts.Vizzy;\n" +
                 "using ModApi.Craft.Program;\n" +
                 "using UnityEngine;\n" +
                 "\n" +
                 "public sealed class " + className + "\n" +
                 "{\n" +
-                "    public double " + methodName + "(IThreadContext ctx)\n" +
+                "    public async Task<double> " + methodName + "(IThreadContext ctx)\n" +
                 "    {\n" +
-                "        // VZ 变量（优先本地，找不到再用全局）：\n" +
+                L.T("        // 等待一帧：await 0;  等待 N 秒：await 2.0;\n", "        // Wait one frame: await 0;  Wait N seconds: await 2.0;\n") +
+                L.T("        // 等条件：while (!条件) await 0;  或 await Vz.Until(() => 条件);\n", "        // Wait for a condition: while (!ready) await 0;  or await Vz.Until(() => ready);\n") +
+                L.T("        // 子函数：async Task<double> Helper(IThreadContext ctx) { await 0; return 0.0; }\n", "        // Helper: async Task<double> Helper(IThreadContext ctx) { await 0; return 0.0; }\n") +
+                L.T("        // VZ 变量（优先本地，找不到再用全局）：\n", "        // VZ variables (local first, then global):\n") +
                 "        //   Vz.Get(ctx, \"name\") / Vz.Set(ctx, \"name\", value)\n" +
-                "        // 全局：Vz.GetGlobal(ctx, \"name\") / Vz.SetGlobal(...)\n" +
-                "        // 调用另一个 C# 表达式：Vz.Call(ctx, \"name\")\n" +
+                L.T("        // 全局：Vz.GetGlobal(ctx, \"name\") / Vz.SetGlobal(...)\n", "        // Global: Vz.GetGlobal(ctx, \"name\") / Vz.SetGlobal(...)\n") +
+                L.T("        // 调用另一个 C# 表达式：Vz.Call(ctx, \"name\")\n", "        // Call another C# expression: Vz.Call(ctx, \"name\")\n") +
                 "        return 0.0;\n" +
                 "    }\n" +
                 "}\n";
         }
 
+        /// <summary>
+        /// Cancel / exit path. Always asks for confirmation so a stray click on 取消 cannot
+        /// discard the expression; Save keeps using Close directly after it has been saved.
+        /// </summary>
+        private void RequestClose()
+        {
+            if (_confirmDialog != null)
+            {
+                return;
+            }
+
+            if (!_initialized || _panel == null)
+            {
+                Close();
+                return;
+            }
+
+            ModApi.Ui.MessageDialogScript dialog;
+            try
+            {
+                dialog = Game.Instance.UserInterface.CreateMessageDialog(
+                    MessageDialogType.OkayCancel,
+                    null);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[VZCode] Failed to show the exit confirmation: " + ex);
+                return;
+            }
+
+            if (dialog == null)
+            {
+                return;
+            }
+
+            _confirmDialog = dialog;
+            _focusCountdown = 0;
+            HideSuggestions();
+            RefreshDirtyState();
+            bool dirty = HasUnsavedChanges();
+            dialog.MessageText = dirty
+                ? L.T("有未保存的修改（可能涉及多个类）。\n确定放弃修改并退出编辑器吗？", "Discard unsaved changes in all files and exit the editor?")
+                : L.T("确定退出 C# 表达式编辑器吗？", "Exit the C# expression editor?");
+            dialog.OkayButtonText = dirty ? L.T("放弃并退出", "Discard and exit") : L.T("退出", "Exit");
+            dialog.CancelButtonText = L.T("继续编辑", "Keep editing");
+            dialog.UseDangerButtonStyle = dirty;
+            dialog.OkayClicked += delegate(ModApi.Ui.MessageDialogScript d)
+            {
+                if (ReferenceEquals(_confirmDialog, d))
+                {
+                    _confirmDialog = null;
+                }
+
+                d.Close();
+                if (this != null)
+                {
+                    Close();
+                }
+            };
+            dialog.CancelClicked += delegate(ModApi.Ui.MessageDialogScript d)
+            {
+                if (ReferenceEquals(_confirmDialog, d))
+                {
+                    _confirmDialog = null;
+                }
+
+                d.Close();
+                if (this != null)
+                {
+                    UpdateUndoRedoButtons();
+                    if (_findVisible)
+                    {
+                        FocusAuxInput(
+                            _findReplaceVisible ? _replaceInput : _findInput,
+                            false);
+                    }
+                    else
+                    {
+                        _focusCountdown = 1;
+                    }
+                }
+            };
+            dialog.Closed += delegate(IDialog closed)
+            {
+                if (ReferenceEquals(_confirmDialog, dialog))
+                {
+                    _confirmDialog = null;
+                }
+            };
+        }
+
         private void Close()
         {
+            _closedNormally = true;
+            if (_initialized)
+            {
+                ClearDraftsFile();
+            }
+            if (_confirmDialog != null)
+            {
+                ModApi.Ui.MessageDialogScript dialog = _confirmDialog;
+                _confirmDialog = null;
+                try
+                {
+                    dialog.Close();
+                }
+                catch (Exception)
+                {
+                }
+            }
+
             HideSuggestions();
             RestoreNavigation();
             if (_panel == null)
@@ -3358,6 +8038,30 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
 
         private void OnDestroy()
         {
+            if (_saveSettingsAt >= 0f) SaveEditorSettings();
+            if (!_closedNormally && _initialized)
+            {
+                SaveDraftsToDisk();
+            }
+
+            if (CodeEditorControl.AuxKeyHandler == _auxKeyHandler)
+            {
+                CodeEditorControl.AuxKeyHandler = null;
+            }
+
+            if (_confirmDialog != null)
+            {
+                ModApi.Ui.MessageDialogScript dialog = _confirmDialog;
+                _confirmDialog = null;
+                try
+                {
+                    dialog.Close();
+                }
+                catch (Exception)
+                {
+                }
+            }
+
             RestoreNavigation();
         }
 
@@ -3459,7 +8163,7 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             return badge;
         }
 
-        private void CreateScrollArea(RectTransform parent, float top, float bottom, out RectTransform content)
+        private ScrollRect CreateScrollArea(RectTransform parent, float top, float bottom, out RectTransform content)
         {
             RectTransform viewport = UiFactory.CreateRect("Viewport", parent);
             viewport.anchorMin = Vector2.zero;
@@ -3499,6 +8203,7 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             fitter.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
 
             scroll.content = content;
+            return scroll;
         }
 
         private static T FindChild<T>(Transform parent, string name) where T : Component
@@ -3527,6 +8232,15 @@ PCI 是行星中心惯性系，ctx.Craft.Data.Position / Velocity 都在这个�
             public float ContentHeight;
             public bool Expanded;
         }
+
+        private sealed class SnippetGroupNode
+        {
+            public VzSnippetGroup Group;
+            public RectTransform Header;
+            public Image Chevron;
+            public bool Expanded;
+            public readonly List<RectTransform> Rows = new List<RectTransform>();
+            public readonly List<SnippetGroupNode> Groups = new List<SnippetGroupNode>();
+        }
     }
 }
-

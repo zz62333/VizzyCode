@@ -1,9 +1,9 @@
-// 不重建 VizzyCode mod 也能用的 CSV 记录器（适用于当前已安装的旧版 mod）。
+// 可直接在 VZCode 中使用的 CSV 记录器。
 // 用法：把整个 CsvFile 类贴进任意一个「我的 C# 表达式」定义，然后在同一飞行程序的
 // 表达式里调用 CsvFile.Write(...)。System.IO / System.Globalization / System.Text
 // 都由游戏的 Mono 运行时直接提供，不需要在 mod 里加任何东西。
-// 文件位置：<Application.persistentDataPath>/VizzyCode/<name>.csv
-//   Windows: %USERPROFILE%\AppData\LocalLow\Jundroo\SimpleRockets 2\VizzyCode\
+// 文件位置：<Application.persistentDataPath>/UserData/DesignerTools/VZCode/telemetry/<name>.csv
+//   Windows: %USERPROFILE%\AppData\LocalLow\Jundroo\SimpleRockets 2\UserData\DesignerTools\VZCode\telemetry\
 // 注意：RocketSim.Sim 在这个游戏的程序集里不存在，using 它会报 CS0246，不要加。
 using System;
 using System.Globalization;
@@ -34,7 +34,7 @@ public static class CsvFile
             root = Directory.GetCurrentDirectory();
         }
 
-        string folder = Path.Combine(root, "VizzyCode");
+        string folder = Path.Combine(root, "UserData", "DesignerTools", "VZCode", "telemetry");
         Directory.CreateDirectory(folder);
         if (Path.GetExtension(name).Length == 0)
         {

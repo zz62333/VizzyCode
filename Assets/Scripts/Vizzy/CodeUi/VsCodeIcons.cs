@@ -12,12 +12,14 @@ namespace Assets.Scripts.Vizzy.CodeUi
         Run,
         Extensions,
         Book,
+        Keyboard,
         Gear,
         ChevronDown,
         ChevronRight,
         Close,
         Dots,
-        Check
+        Check,
+        CSharp
     }
 
     /// <summary>
@@ -67,16 +69,25 @@ namespace Assets.Scripts.Vizzy.CodeUi
                 case VsCodeIcon.Book:
                     DrawBook(painter);
                     break;
+                case VsCodeIcon.Keyboard:
+                    painter.RectOutline(5, 14, 59, 50, 4f);
+                    for (int x = 12; x <= 48; x += 9)
+                    {
+                        painter.FillRect(x, 21, x + 5, 26);
+                        painter.FillRect(x, 30, x + 5, 35);
+                    }
+                    painter.Line(21, 41, 43, 41, 4f);
+                    break;
                 case VsCodeIcon.Gear:
                     DrawGear(painter);
                     break;
                 case VsCodeIcon.ChevronDown:
-                    painter.Line(20, 26, 32, 38, 6f);
-                    painter.Line(32, 38, 44, 26, 6f);
+                    painter.Line(12, 22, 32, 42, 6f);
+                    painter.Line(32, 42, 52, 22, 6f);
                     break;
                 case VsCodeIcon.ChevronRight:
-                    painter.Line(26, 20, 38, 32, 6f);
-                    painter.Line(38, 32, 26, 44, 6f);
+                    painter.Line(22, 12, 42, 32, 6f);
+                    painter.Line(42, 32, 22, 52, 6f);
                     break;
                 case VsCodeIcon.Close:
                     painter.Line(20, 20, 44, 44, 5f);
@@ -91,9 +102,31 @@ namespace Assets.Scripts.Vizzy.CodeUi
                     painter.Line(14, 34, 27, 47, 7f);
                     painter.Line(27, 47, 51, 18, 7f);
                     break;
+                case VsCodeIcon.CSharp:
+                    DrawCSharp(painter);
+                    break;
             }
 
             return painter.ToSprite();
+        }
+
+        private static void DrawCSharp(Painter painter)
+        {
+            // Leave a wide opening in the C so the hash stays distinct at 32 px.
+            const int segments = 32;
+            Vector2 previous = default;
+            for (int i = 0; i <= segments; i++)
+            {
+                float angle = (56f + 248f * i / segments) * Mathf.Deg2Rad;
+                var point = new Vector2(22f + 15f * Mathf.Cos(angle), 32f + 18f * Mathf.Sin(angle));
+                if (i > 0) painter.Line(previous.x, previous.y, point.x, point.y, 8.5f);
+                previous = point;
+            }
+
+            painter.Line(44.5f, 20, 40, 44, 5f);
+            painter.Line(55.5f, 20, 51, 44, 5f);
+            painter.Line(37, 27, 59, 27, 5f);
+            painter.Line(35, 37, 57, 37, 5f);
         }
 
         private static void DrawFile(Painter painter)
@@ -316,14 +349,15 @@ namespace Assets.Scripts.Vizzy.CodeUi
                     return;
                 }
 
-                int index = y * size + x;
+                // Icon coordinates start at the top left. Unity textures start at the bottom left.
+                int index = (size - 1 - y) * size + x;
                 alpha[index] = Mathf.Max(alpha[index], value);
             }
 
             public Sprite ToSprite()
             {
                 Texture2D texture = new Texture2D(size, size, TextureFormat.RGBA32, false);
-                texture.name = "VizzyCodeIcon";
+                texture.name = "VZCodeIcon";
                 texture.filterMode = FilterMode.Bilinear;
                 texture.wrapMode = TextureWrapMode.Clamp;
 
@@ -344,7 +378,7 @@ namespace Assets.Scripts.Vizzy.CodeUi
                     100f,
                     0,
                     SpriteMeshType.FullRect);
-                sprite.name = "VizzyCodeIcon";
+                sprite.name = "VZCodeIcon";
                 return sprite;
             }
         }

@@ -16,34 +16,71 @@ namespace Assets.Scripts.Vizzy
     using UnityEngine.EventSystems;
 
     /// <summary>
-    /// Fills the "VizzyCode C# Expressions" category with call blocks for every C# expression
-    /// definition in the program, and shows the CREATE button in that category.
+    /// Fills the "VZCode C# Expressions" category with call blocks for every C# expression
+    /// definition in the program, shows the CREATE button in that category, and hides C#
+    /// definitions from the game's built-in "Custom Expressions" category.
     /// </summary>
     [HarmonyPatch(typeof(VizzyUIController), "UpdateCategory", new Type[] { typeof(string) })]
     internal static class VizzyBlockCategoryPatch
     {
+        private static readonly FieldInfo CustomExpressionsField = typeof(FlightProgram).GetField(
+            "_customExpressions",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private sealed class HiddenExpressionsState
+        {
+            public FlightProgram Program;
+            public List<CustomExpression> Saved;
+        }
+
         internal static bool IsCustomCategoryActive { get; private set; }
 
-        private static void Prefix(VizzyUIController __instance, string categoryId)
+        private static void Prefix(
+            VizzyUIController __instance,
+            string categoryId,
+            out HiddenExpressionsState __state)
         {
+            __state = null;
             IsCustomCategoryActive = categoryId == VizzyBlockRegistration.CSharpExpressionCategoryName;
-            if (!IsCustomCategoryActive)
+            if (IsCustomCategoryActive)
             {
+                try
+                {
+                    PopulateCategory(__instance);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError("[VZCode] Failed to populate the C# expression category: " + ex);
+                }
+
                 return;
             }
 
-            try
+            if (categoryId == VizzyBlockRegistration.NativeCustomExpressionsCategoryName)
             {
-                PopulateCategory(__instance);
-            }
-            catch (Exception ex)
-            {
-                Debug.LogError("[VizzyCode] Failed to populate the C# expression category: " + ex);
+                try
+                {
+                    __state = HideCSharpExpressionsFromNativeCategory(__instance);
+                }
+                catch (Exception ex)
+                {
+                    Debug.LogError(
+                        "[VZCode] Failed to hide C# expressions from the native category: " + ex);
+                }
             }
         }
 
-        private static void Postfix(VizzyUIController __instance, string categoryId)
+        private static void Postfix(
+            VizzyUIController __instance,
+            string categoryId,
+            HiddenExpressionsState __state)
         {
+            if (categoryId == VizzyBlockRegistration.NativeCustomExpressionsCategoryName)
+            {
+                RestoreNativeCustomExpressions(__state);
+                return;
+            }
+
             if (!IsCustomCategoryActive)
             {
                 return;
@@ -55,7 +92,84 @@ namespace Assets.Scripts.Vizzy
             }
             catch (Exception ex)
             {
-                Debug.LogError("[VizzyCode] Failed to show the C# expression create button: " + ex);
+                Debug.LogError("[VZCode] Failed to show the C# expression create button: " + ex);
+            }
+        }
+
+        /// <summary>
+        /// Restores the program's expression list even if the game's UpdateCategory throws.
+        /// </summary>
+        private static Exception Finalizer(
+            Exception __exception,
+            HiddenExpressionsState __state)
+        {
+            RestoreNativeCustomExpressions(__state);
+            return __exception;
+        }
+
+        /// <summary>
+        /// Temporarily removes C# definitions from FlightProgram.CustomExpressions while the
+        /// native Custom Expressions category is rebuilt, so only native custom expressions
+        /// are listed there. The original list instance is restored in the postfix/finalizer.
+        /// </summary>
+        private static HiddenExpressionsState HideCSharpExpressionsFromNativeCategory(
+            VizzyUIController controller)
+        {
+            if (CustomExpressionsField == null)
+            {
+                return null;
+            }
+
+            VizzyUIScript vizzyUI = controller == null ? null : controller.VizzyUI;
+            FlightProgram program = vizzyUI == null ? null : vizzyUI.FlightProgram;
+            return HideCSharpExpressions(program);
+        }
+
+        /// <summary>
+        /// Replaces the backing expression list with a copy that excludes C# definitions.
+        /// </summary>
+        private static HiddenExpressionsState HideCSharpExpressions(FlightProgram program)
+        {
+            if (CustomExpressionsField == null || program == null)
+            {
+                return null;
+            }
+
+            List<CustomExpression> current =
+                CustomExpressionsField.GetValue(program) as List<CustomExpression>;
+            if (current == null || !current.Any(x => x is VZCodeCSharpExpression))
+            {
+                return null;
+            }
+
+            HiddenExpressionsState state = new HiddenExpressionsState
+            {
+                Program = program,
+                Saved = current
+            };
+            CustomExpressionsField.SetValue(
+                program,
+                current.Where(x => !(x is VZCodeCSharpExpression)).ToList());
+            return state;
+        }
+
+        private static void RestoreNativeCustomExpressions(HiddenExpressionsState state)
+        {
+            if (state == null ||
+                state.Program == null ||
+                state.Saved == null ||
+                CustomExpressionsField == null)
+            {
+                return;
+            }
+
+            try
+            {
+                CustomExpressionsField.SetValue(state.Program, state.Saved);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[VZCode] Failed to restore the custom expression list: " + ex);
             }
         }
 
@@ -70,21 +184,21 @@ namespace Assets.Scripts.Vizzy
 
             category.Nodes.Clear();
 
-            List<CustomCSharpExpression> definitions = controller.VizzyUI.FlightProgram.CustomExpressions
-                .OfType<CustomCSharpExpression>()
+            List<VZCodeCSharpExpression> definitions = controller.VizzyUI.FlightProgram.CustomExpressions
+                .OfType<VZCodeCSharpExpression>()
                 .OrderBy(x => x.Name)
                 .ToList();
 
             // One generic square block with an empty slot. Drop the desired round class
             // block into the slot.
-            category.Nodes.Add(new CallCSharpExpressionInstruction());
+            category.Nodes.Add(new VZCodeCSharpCall());
 
-            foreach (CustomCSharpExpression definition in definitions)
+            foreach (VZCodeCSharpExpression definition in definitions)
             {
                 CallCustomExpression call = new CallCustomExpression
                 {
                     Call = definition.Name,
-                    Style = "vizzycode-csharp-call"
+                    Style = VizzyBlockRegistration.CSharpCallBlockStyleId
                 };
                 call.InitializeExpressions(new ProgramExpression[0]);
                 category.Nodes.Add(call);
@@ -125,11 +239,11 @@ namespace Assets.Scripts.Vizzy
             {
                 ModApi.Ui.InputDialogScript dialog =
                     Game.Instance.UserInterface.CreateInputDialog(vizzyUI.ProgramTransform.root);
-                dialog.MessageText = "C# 表达式名称";
-                dialog.InputPlaceholderText = "我的 C# 表达式";
+                dialog.MessageText = L.T("C# 表达式名称", "C# expression name");
+                dialog.InputPlaceholderText = L.T("我的 C# 表达式", "My C# Expression");
                 dialog.InputText = VizzyBlockRegistration.CSharpExpressionDefaultName;
-                dialog.OkayButtonText = "创建";
-                dialog.CancelButtonText = "取消";
+                dialog.OkayButtonText = L.T("创建", "Create");
+                dialog.CancelButtonText = L.T("取消", "Cancel");
                 dialog.MaxLength = 64;
                 dialog.OkayClicked += delegate(ModApi.Ui.InputDialogScript d)
                 {
@@ -144,7 +258,7 @@ namespace Assets.Scripts.Vizzy
             }
             catch (Exception ex)
             {
-                Debug.LogError("[VizzyCode] Failed to show the expression name dialog: " + ex);
+                Debug.LogError("[VZCode] Failed to show the expression name dialog: " + ex);
             }
 
             return false;
@@ -172,7 +286,7 @@ namespace Assets.Scripts.Vizzy
                 return;
             }
 
-            CustomCSharpExpression definition = element.Expression as CustomCSharpExpression;
+            VZCodeCSharpExpression definition = element.Expression as VZCodeCSharpExpression;
             if (definition == null)
             {
                 return;
@@ -183,6 +297,7 @@ namespace Assets.Scripts.Vizzy
                 return;
             }
 
+            VizzyUIScript vizzyUI = element.VizzyUI as VizzyUIScript;
             CustomExpressionDialog.Show(
                 definition,
                 delegate(string name, string className, string methodName, string code)
@@ -190,95 +305,40 @@ namespace Assets.Scripts.Vizzy
                     VizzyBlockCreateUi.ApplyDefinition(element, definition, name, className, methodName, code);
                 },
                 element.VizzyUI.ProgramTransform.root,
-                element.VizzyUI.FlightProgram);
-        }
-    }
-
-    /// <summary>
-    /// The game normally refuses to delete a CustomExpression while call blocks use it.
-    /// For C# expression definitions the calls are removed by the DragEnd prefix, so the
-    /// remaining "in use" message for a selection made only of our definitions is cleared.
-    /// </summary>
-    [HarmonyPatch(typeof(VizzyUIScript), "CanDeleteSelection", new Type[] { typeof(DragSelection) })]
-    internal static class VizzyDefinitionDeleteAllowPatch
-    {
-        private static bool Prefix(DragSelection dragSelection, ref string __result)
-        {
-            if (dragSelection == null || dragSelection.Blocks.Count == 0)
-            {
-                return true;
-            }
-
-            foreach (BlockElementScript block in dragSelection.Blocks)
-            {
-                if (block.Node is CustomCSharpExpression)
+                element.VizzyUI.FlightProgram,
+                delegate(
+                    VZCodeCSharpExpression target,
+                    string name,
+                    string className,
+                    string methodName,
+                    string code)
                 {
-                    __result = string.Empty;
-                    return false;
-                }
-            }
-
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// Deleting a C# expression definition removes every call block that references it,
-    /// then lets the game's normal CustomExpression deletion run.
-    /// </summary>
-    [HarmonyPatch(typeof(VizzyUIScript), "DragEnd", new Type[] { typeof(Vector2) })]
-    internal static class VizzyDefinitionDeletePatch
-    {
-        private static void Prefix(VizzyUIScript __instance)
-        {
-            if (__instance.DragSelection == null)
-            {
-                return;
-            }
-
-            VizzyUIController controller = VizzyBlockCreateUi.GetController(__instance);
-            if (controller == null || controller.TrashCanDropZone == null || !controller.TrashCanDropZone.Selected)
-            {
-                return;
-            }
-
-            List<string> names = new List<string>();
-            HashSet<BlockElementScript> selected = new HashSet<BlockElementScript>(__instance.DragSelection.Blocks);
-            foreach (BlockElementScript block in __instance.DragSelection.Blocks)
-            {
-                CustomCSharpExpression definition = block.Node as CustomCSharpExpression;
-                if (definition != null && !string.IsNullOrEmpty(definition.Name))
+                    VizzyBlockCreateUi.ApplyDefinition(
+                        vizzyUI,
+                        target,
+                        name,
+                        className,
+                        methodName,
+                        code);
+                },
+                delegate(string name, string className, string methodName, string code)
                 {
-                    names.Add(definition.Name);
-                }
-            }
+                    if (vizzyUI == null)
+                    {
+                        return null;
+                    }
 
-            if (names.Count == 0)
-            {
-                return;
-            }
-
-            List<BlockElementScript> calls = new List<BlockElementScript>();
-            foreach (BlockElementScript block in __instance.ProgramTransform.GetComponentsInChildren<BlockElementScript>())
-            {
-                if (selected.Contains(block))
+                    return VizzyBlockCreateUi.CreateDefinition(
+                        vizzyUI,
+                        name,
+                        className,
+                        methodName,
+                        code);
+                },
+                delegate(VZCodeCSharpExpression target)
                 {
-                    continue;
-                }
-
-                ExpressionElementScript element = block as ExpressionElementScript;
-                CallCustomExpression call = element == null ? null : element.Expression as CallCustomExpression;
-                if (call != null && names.Contains(call.Call))
-                {
-                    calls.Add(block);
-                }
-            }
-
-            foreach (BlockElementScript call in calls)
-            {
-                call.gameObject.SetActive(false);
-                call.Destroy();
-            }
+                    return VizzyBlockCreateUi.DeleteDefinition(vizzyUI, target);
+                });
         }
     }
 
@@ -289,11 +349,21 @@ namespace Assets.Scripts.Vizzy
     {
         private static int _spawnIndex;
 
-        public static void CreateDefinition(VizzyUIScript vizzyUI, string requestedName, string className, string methodName, string code)
+        public static VZCodeCSharpExpression CreateDefinition(
+            VizzyUIScript vizzyUI,
+            string requestedName,
+            string className,
+            string methodName,
+            string code)
         {
+            if (vizzyUI == null)
+            {
+                return null;
+            }
+
             string name = MakeUnique(vizzyUI, Sanitize(requestedName), null);
 
-            CustomCSharpExpression definition = new CustomCSharpExpression
+            VZCodeCSharpExpression definition = new VZCodeCSharpExpression
             {
                 Name = name,
                 Format = name,
@@ -311,11 +381,59 @@ namespace Assets.Scripts.Vizzy
             vizzyUI.CreateUndoStep("create-csharp-expression");
             Refresh(vizzyUI);
             CSharpExpressionCompiler.SetProgram(vizzyUI.FlightProgram);
+            return definition;
+        }
+
+        /// <summary>
+        /// Removes a C# expression definition and its block. Returns null on success or a
+        /// user-facing error message (for example when call blocks still reference it).
+        /// </summary>
+        public static string DeleteDefinition(
+            VizzyUIScript vizzyUI,
+            VZCodeCSharpExpression definition)
+        {
+            if (vizzyUI == null || definition == null || vizzyUI.FlightProgram == null)
+            {
+                return L.T("找不到要删除的表达式。", "Expression not found.");
+            }
+
+            if (vizzyUI.FlightProgram.CustomExpressions.Count <= 1)
+            {
+                return L.T("至少保留一个 C# 表达式。", "Keep at least one C# expression.");
+            }
+
+            if (vizzyUI.ProgramTransform != null)
+            {
+                foreach (BlockElementScript block in vizzyUI.ProgramTransform.GetComponentsInChildren<BlockElementScript>())
+                {
+                    ExpressionElementScript callElement = block as ExpressionElementScript;
+                    CallCustomExpression call = callElement == null
+                        ? null
+                        : callElement.Expression as CallCustomExpression;
+                    if (call != null &&
+                        string.Equals(call.Call, definition.Name, StringComparison.Ordinal))
+                    {
+                        return L.T("该表达式正在被调用（", "Remove the calls to ") + definition.Name + L.T("），请先删除调用块。", " before deleting it.");
+                    }
+                }
+            }
+
+            ExpressionElementScript element = FindDefinitionElement(vizzyUI, definition);
+            vizzyUI.FlightProgram.RemoveCustomExpression(definition);
+            if (element != null)
+            {
+                element.Destroy();
+            }
+
+            vizzyUI.CreateUndoStep("delete-csharp-expression");
+            Refresh(vizzyUI);
+            CSharpExpressionCompiler.SetProgram(vizzyUI.FlightProgram);
+            return null;
         }
 
         public static void ApplyDefinition(
             ExpressionElementScript element,
-            CustomCSharpExpression definition,
+            VZCodeCSharpExpression definition,
             string requestedName,
             string className,
             string methodName,
@@ -327,7 +445,75 @@ namespace Assets.Scripts.Vizzy
             }
 
             VizzyUIScript vizzyUI = element.VizzyUI as VizzyUIScript;
-            if (vizzyUI == null)
+            ApplyDefinition(
+                vizzyUI,
+                element,
+                definition,
+                requestedName,
+                className,
+                methodName,
+                code);
+        }
+
+        /// <summary>
+        /// Applies edits to any C# definition of the program, resolving its block element if
+        /// it is currently in the Vizzy editor. Used by the editor's class switcher so that
+        /// several classes can be edited before Save.
+        /// </summary>
+        public static void ApplyDefinition(
+            VizzyUIScript vizzyUI,
+            VZCodeCSharpExpression definition,
+            string requestedName,
+            string className,
+            string methodName,
+            string code)
+        {
+            if (vizzyUI == null || definition == null)
+            {
+                return;
+            }
+
+            ApplyDefinition(
+                vizzyUI,
+                FindDefinitionElement(vizzyUI, definition),
+                definition,
+                requestedName,
+                className,
+                methodName,
+                code);
+        }
+
+        public static ExpressionElementScript FindDefinitionElement(
+            VizzyUIScript vizzyUI,
+            VZCodeCSharpExpression definition)
+        {
+            if (vizzyUI == null || vizzyUI.ProgramTransform == null || definition == null)
+            {
+                return null;
+            }
+
+            foreach (BlockElementScript block in vizzyUI.ProgramTransform.GetComponentsInChildren<BlockElementScript>())
+            {
+                ExpressionElementScript element = block as ExpressionElementScript;
+                if (element != null && ReferenceEquals(element.Expression, definition))
+                {
+                    return element;
+                }
+            }
+
+            return null;
+        }
+
+        private static void ApplyDefinition(
+            VizzyUIScript vizzyUI,
+            ExpressionElementScript element,
+            VZCodeCSharpExpression definition,
+            string requestedName,
+            string className,
+            string methodName,
+            string code)
+        {
+            if (vizzyUI == null || definition == null)
             {
                 return;
             }
@@ -342,23 +528,29 @@ namespace Assets.Scripts.Vizzy
             definition.MethodName = NormalizeMethodName(methodName);
             definition.Code = code ?? string.Empty;
 
-            element.Format = newName;
-            element.VizzyUI.NodeBuilder.RebuildChildren(element);
-            element.LayoutElement();
-
-            foreach (BlockElementScript block in vizzyUI.ProgramTransform.GetComponentsInChildren<BlockElementScript>())
+            if (element != null)
             {
-                ExpressionElementScript callElement = block as ExpressionElementScript;
-                CallCustomExpression call = callElement == null ? null : callElement.Expression as CallCustomExpression;
-                if (call == null || call.Call != oldName)
-                {
-                    continue;
-                }
+                element.Format = newName;
+                vizzyUI.NodeBuilder.RebuildChildren(element);
+                element.LayoutElement();
+            }
 
-                call.Call = newName;
-                callElement.Format = newName;
-                callElement.VizzyUI.NodeBuilder.RebuildChildren(callElement);
-                callElement.LayoutElement();
+            if (vizzyUI.ProgramTransform != null)
+            {
+                foreach (BlockElementScript block in vizzyUI.ProgramTransform.GetComponentsInChildren<BlockElementScript>())
+                {
+                    ExpressionElementScript callElement = block as ExpressionElementScript;
+                    CallCustomExpression call = callElement == null ? null : callElement.Expression as CallCustomExpression;
+                    if (call == null || call.Call != oldName)
+                    {
+                        continue;
+                    }
+
+                    call.Call = newName;
+                    callElement.Format = newName;
+                    vizzyUI.NodeBuilder.RebuildChildren(callElement);
+                    callElement.LayoutElement();
+                }
             }
 
             vizzyUI.CreateUndoStep("edit-csharp-expression");
@@ -416,7 +608,7 @@ namespace Assets.Scripts.Vizzy
             {
                 foreach (CustomExpression definition in vizzyUI.FlightProgram.CustomExpressions)
                 {
-                    CustomCSharpExpression csharp = definition as CustomCSharpExpression;
+                    VZCodeCSharpExpression csharp = definition as VZCodeCSharpExpression;
                     if (csharp != null && !string.IsNullOrEmpty(csharp.ClassName))
                     {
                         names.Add(csharp.ClassName);
@@ -524,5 +716,3 @@ namespace Assets.Scripts.Vizzy
         }
     }
 }
-
-

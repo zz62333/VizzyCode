@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>找回草稿 · VZCode</title>
+<style>
+:root { color-scheme: dark; font: 16px/1.7 system-ui, sans-serif; background: #15191e; color: #eaf0f5 }
+body { max-width: 900px; margin: 5vh auto; padding: 0 5vw }
+h1 { font-size: 1.6rem; margin: 0 0 .5em }
+strong, code { color: #83d4fc }
+p, output { color: #c5cdd5 }
+label { display: block; margin-top: 1.4rem; font-weight: 600 }
+input::file-selector-button, select { background: #293541; border: 1px solid #638398; color: inherit; padding: .6rem .9rem; border-radius: .35rem; font: inherit }
+input, select { max-width: 100%; margin: .5em 0 }
+output { display: block }
+textarea { box-sizing: border-box; width: 100%; padding: 1rem; color: #e4edf2; background: #101418; border: 1px solid #455866; border-radius: .4rem; font: 14px/1.6 Consolas, monospace; tab-size: 4; white-space: pre }
+</style>
+<main>
+<h1><strong>VZCode</strong>　找回草稿</h1>
+<p>在编辑器中按 Ctrl + Shift + P，选择「打开 VZCode 数据文件夹」。选择旧版的 <code>drafts.txt</code> 或新版 <code>drafts</code> 文件夹中的一个备份。这个页面只在本机读取所选文件，不上传、不运行代码，也不会覆盖存档。</p>
+<label for="file">选择备份</label>
+<input type="file" id="file" accept=".txt,text/plain">
+<output id="result" aria-live="polite"></output>
+<section id="preview" hidden>
+<label for="items">选择要找回的类</label>
+<select id="items"></select>
+<p>先核对载具和类名。确认代码可信后，点击下方文本框，按 Ctrl + A、Ctrl + C 复制，再粘贴到正确的类中。</p>
+<textarea id="code" rows="18" spellcheck="false" readonly aria-label="草稿源码"></textarea>
+</section>
+</main>
+<script>
+"use strict";
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+function decodeField(value) {
+    return decoder.decode(Uint8Array.from(atob(value), c => c.charCodeAt(0)));
+}
+function readDrafts(text) {
+    const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+    const header = lines.shift();
+    const legacy = header === "VZCODE_DRAFTS_1";
+    if (!legacy && !/^VZCODE_DRAFTS_2\|(?:[0-9a-f]{32}|[0-9a-f]{64})$/i.test(header)) {
+        throw Error("未知的备份格式");
+    }
+    const drafts = [];
+    let skipped = 0;
+    for (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+            const values = line.split("|");
+            if (!legacy && !/^[0-9a-f]{64}$/i.test(values.shift())) throw Error();
+            if (values.length !== 4) throw Error();
+            const [block, name, method, code] = values.map(decodeField);
+            drafts.push({block, name, method, code});
+        } catch { skipped++; }
+    }
+    return {drafts, skipped};
+}
+const file = document.getElementById("file");
+const preview = document.getElementById("preview");
+const items = document.getElementById("items");
+const code = document.getElementById("code");
+const result = document.getElementById("result");
+file.onchange = async () => {
+    const selected = file.files[0];
+    preview.hidden = true;
+    items.replaceChildren();
+    items.onchange = null;
+    code.value = "";
+    result.textContent = "";
+    if (!selected) return;
+    try {
+        const text = await selected.text();
+        if (file.files[0] !== selected) return;
+        const {drafts, skipped} = readDrafts(text);
+        result.textContent = "读到 " + drafts.length + " 份草稿，跳过 " + skipped + " 条损坏记录。";
+        if (!drafts.length) return;
+        drafts.forEach(({block, name, method}, i) => {
+            items.add(new Option((i + 1) + ". " + block + "　" + name + (method ? "." + method : ""), i));
+        });
+        items.onchange = () => { code.value = drafts[items.selectedIndex].code; };
+        items.onchange();
+        preview.hidden = false;
+    } catch {
+        if (file.files[0] === selected) result.textContent = "无法读取，请选择 VZCode 草稿备份文件。";
+    }
+};
+</script>
+</html>

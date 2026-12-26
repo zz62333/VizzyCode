@@ -34,13 +34,22 @@ namespace Assets.Scripts
 
             try
             {
-                VizzyBlockRegistration.Register();
-                VizzyToolboxPatch.Apply();
-                Debug.Log("[VizzyCode] C# expression blocks registered.");
+                Vizzy.Launch.LaunchController.Install();
             }
             catch (Exception ex)
             {
-                Debug.LogError("[VizzyCode] Failed to register C# expression blocks: " + ex);
+                Debug.LogError("[VZCode] Flight panel registration failed: " + ex);
+            }
+
+            try
+            {
+                VizzyBlockRegistration.Register();
+                VizzyToolboxPatch.Apply();
+                Debug.Log("[VZCode] C# expression blocks registered.");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[VZCode] Failed to register C# expression blocks: " + ex);
             }
         }
     }
